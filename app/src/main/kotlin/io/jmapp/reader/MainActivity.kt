@@ -216,7 +216,6 @@ private fun JMApp(
     var showChapters by rememberSaveable { mutableStateOf(false) }
     var downloadComic by remember { mutableStateOf<ComicDetail?>(null) }
     var favoriteUpdatesOnly by rememberSaveable { mutableStateOf(false) }
-    var favoriteCatalogRevision by rememberSaveable { mutableIntStateOf(0) }
     val askDownloadNotifications: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shouldAskForDownloadNotifications(context)) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -452,16 +451,16 @@ private fun JMApp(
             }
             Screen.Browse.Favorites -> {
                 val account by accountModel.state.collectAsStateWithLifecycle()
-                val tracking by model.favoriteCatalogs.collectAsStateWithLifecycle()
+                val tracking by accountModel.favoriteCatalogs.collectAsStateWithLifecycle()
                 val downloads by model.downloads.collectAsStateWithLifecycle()
                 val followed by model.followedComics.collectAsStateWithLifecycle(emptyList())
                 val accountId = account.account?.id
+                val favoriteScope = accountId?.let { FavoriteUpdateScope(it, favorites.folderId, favorites.updateRevision) }
                 val comicIds = remember(favorites.comics) { favorites.comics.map(ComicSummary::id).toSet() }
                 val books = bookReadings(model, comicIds)
                 val bookmarks = remember(books) { books.mapNotNull { (id, book) -> book.bookmark()?.let { id to it } }.toMap() }
-                val checked = tracking.takeIf { it.accountId == accountId && it.revision == favoriteCatalogRevision }
-                val canCheck = accountId != null && favorites.attempted && !favorites.loading &&
-                    favorites.error == null && !account.busy && !favorites.selecting
+                val checked = tracking.takeIf { it.updateScope == favoriteScope }
+                val canCheck = favoriteScope != null && !account.busy && favorites.readyForUpdateCheck
                 val checkedCount = comicIds.count { checked?.isChecked(it) == true }
                 val updating = favoriteUpdatesOnly && (checkedCount < comicIds.size || checked?.checking == true)
                 val updates = remember(checked, books, comicIds) {
@@ -478,10 +477,10 @@ private fun JMApp(
                         if (update.comic.needsPurchase || pending.isEmpty()) null else id to update.copy(chapters = pending)
                     }.toMap()
                 }
-                DisposableEffect(model) { onDispose { model.pauseFavoriteUpdates() } }
-                LaunchedEffect(accountId, favoriteUpdatesOnly, favoriteCatalogRevision, comicIds, canCheck) {
-                    if (!favoriteUpdatesOnly || accountId == null) model.pauseFavoriteUpdates()
-                    else if (canCheck) model.checkFavoriteUpdates(accountId, favoriteCatalogRevision, comicIds)
+                DisposableEffect(accountModel) { onDispose { accountModel.pauseFavoriteUpdates() } }
+                LaunchedEffect(favoriteScope, favoriteUpdatesOnly, comicIds, canCheck) {
+                    if (favoriteUpdatesOnly && favoriteScope != null && canCheck) accountModel.checkFavoriteUpdates(favoriteScope)
+                    else accountModel.pauseFavoriteUpdates()
                 }
                 LaunchedEffect(favoriteUpdatesOnly, canCheck, checkedCount, updating, favorites.nextPage) {
                     if (favoriteUpdatesOnly && canCheck && !updating && favorites.nextPage != null) accountModel.moreFavorites()
@@ -491,10 +490,7 @@ private fun JMApp(
                     account = account,
                     layout = appearance.catalog,
                     onLogin = model::goBack,
-                    onRefresh = {
-                        favoriteCatalogRevision++
-                        accountModel.refreshFavorites()
-                    },
+                    onRefresh = { accountModel.refreshFavorites() },
                     onFolder = accountModel::selectFavoriteFolder,
                     onOrder = accountModel::selectFavoriteOrder,
                     onCreate = accountModel::createFavoriteFolder,
@@ -509,7 +505,14 @@ private fun JMApp(
                         checked = checkedCount,
                         failures = comicIds.count { it in checked?.failed.orEmpty() },
                     ),
-                    onToggleUpdates = { favoriteUpdatesOnly = !favoriteUpdatesOnly },
+                    onToggleUpdates = {
+                        if (favoriteUpdatesOnly) {
+                            favoriteUpdatesOnly = false
+                            accountModel.pauseFavoriteUpdates()
+                        } else if (accountModel.refreshFavorites(refreshFolders = false)) {
+                            favoriteUpdatesOnly = true
+                        }
+                    },
                     onOpenUpdate = { id, chapter -> model.showDetail(id, openChapterId = chapter) },
                     onDownloadUpdates = { updatesToDownload ->
                         submitDownloads(updatesToDownload.map { update ->

@@ -139,7 +139,7 @@ internal fun FavoritesScreen(
                     FilterChip(
                         selected = tracking.onlyUpdates,
                         onClick = onToggleUpdates,
-                        enabled = !state.selecting,
+                        enabled = !state.selecting && (tracking.onlyUpdates || !account.busy && !state.loading),
                         label = { Text("只看有更新") },
                     )
                 }
@@ -225,7 +225,10 @@ internal fun FavoritesScreen(
                                     state.loading || !state.attempted -> LoadingPanel("正在读取收藏")
                                     state.error != null -> StatusPanel(state.error, "重试", if (state.selecting) onNext else onRefresh)
                                     state.comics.isEmpty() -> StatusPanel("这个目录还没有收藏")
-                                    tracking.onlyUpdates && tracking.checking -> LoadingPanel("正在检查更新，已查看 ${tracking.checked} 部")
+                                    tracking.onlyUpdates && tracking.checking -> LoadingPanel(
+                                        if (selectedFolder == null) "正在检查全部收藏，已查看 ${tracking.checked} 部"
+                                        else "正在检查「${selectedFolder.title}」里的收藏，已查看 ${tracking.checked} 部",
+                                    )
                                     tracking.onlyUpdates && visibleComics.isEmpty() && tracking.failures == 0 ->
                                         StatusPanel("这个目录暂无新章")
                                     !tracking.onlyUpdates && state.nextPage != null -> FilledTonalButton(

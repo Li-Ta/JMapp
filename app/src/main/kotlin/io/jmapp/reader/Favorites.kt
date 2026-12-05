@@ -36,13 +36,16 @@ internal data class FavoritesState(
     val folders: List<FavoriteFolder> = listOf(FavoriteFolder(0, "全部收藏")),
     val comics: List<ComicSummary> = emptyList(),
     val nextPage: Int? = null,
+    val updateRevision: Int = 0,
     val attempted: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
     val selecting: Boolean = false,
     val selectedIds: Set<String> = emptySet(),
     val batchMessage: String? = null,
-)
+) {
+    val readyForUpdateCheck: Boolean get() = attempted && !loading && error == null && !selecting
+}
 
 internal fun Request.withFavoriteOrder(accountHost: String?, order: FavoriteOrder?): Request {
     if (order == null || url.host != accountHost || method != "GET" ||

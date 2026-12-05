@@ -25,10 +25,13 @@ internal data class AccountState(
 internal class AccountViewModel(application: Application) : AndroidViewModel(application) {
     private val source = AccountSource(application)
     private val library = LibraryPreferences(application)
+    private val favoriteTracking = FavoriteTracking(viewModelScope, library, (application as JMappApplication).source::updatedDetail)
+    val favoriteCatalogs = favoriteTracking.state
     private val _state = MutableStateFlow(AccountState())
     val state = _state.asStateFlow()
     private val _favorites = MutableStateFlow(FavoritesState())
     val favorites = _favorites.asStateFlow()
+    private var favoriteRevision = 0
     private val _favoriteEditor = MutableStateFlow<FavoriteEditor?>(null)
     val favoriteEditor = _favoriteEditor.asStateFlow()
     private val _favoriteMessages = MutableSharedFlow<String>(extraBufferCapacity = 1)
@@ -81,8 +84,25 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
         if (daily.eventId > 0 && daily.signedToday != true) fetchDaily(source::checkIn)
     }
 
-    fun refreshFavorites() {
-        fetchFavorites(_favorites.value, 1, refreshFolders = true)
+    fun refreshFavorites(refreshFolders: Boolean = true): Boolean =
+        fetchFavorites(_favorites.value, 1, refreshFolders = refreshFolders)
+
+    fun checkFavoriteUpdates(scope: FavoriteUpdateScope) {
+        val comics = favoritesForUpdates(scope) ?: return favoriteTracking.pause()
+        val ids = comics.mapTo(mutableSetOf(), ComicSummary::id)
+        // A new favorite list invalidates the chapter checks started for the previous list.
+        favoriteTracking.check(scope, ids) { favoritesForUpdates(scope) === comics }
+    }
+
+    fun pauseFavoriteUpdates() = favoriteTracking.pause()
+
+    private fun favoritesForUpdates(scope: FavoriteUpdateScope): List<ComicSummary>? {
+        val account = _state.value
+        val current = _favorites.value
+        return current.comics.takeIf {
+            account.account?.id == scope.accountId && !account.busy &&
+                current.folderId == scope.folderId && current.updateRevision == scope.revision && current.readyForUpdateCheck
+        }
     }
 
     fun selectFavoriteFolder(id: Int) {
@@ -277,10 +297,12 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
         page: Int,
         refreshFolders: Boolean = false,
         before: suspend () -> Unit = {},
-    ) {
-        val account = _state.value.account ?: return
-        if (_state.value.busy) return
-        _favorites.value = request.copy(attempted = true, loading = true, error = null)
+    ): Boolean {
+        val account = _state.value.account ?: return false
+        if (_state.value.busy) return false
+        favoriteTracking.pause()
+        val revision = if (page == 1) ++favoriteRevision else request.updateRevision
+        _favorites.value = request.copy(attempted = true, loading = true, error = null, updateRevision = revision)
         operation(fail = { error ->
             handleAccountError(error) { message ->
                 _favorites.update { it.copy(loading = false, error = message) }
@@ -308,6 +330,7 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
                 )
             }
         }
+        return true
     }
 
     private fun fetchDaily(load: suspend () -> DailyStatus) {

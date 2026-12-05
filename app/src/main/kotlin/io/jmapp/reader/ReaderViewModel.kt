@@ -89,8 +89,6 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     val downloads = offline.state
     private val library = LibraryPreferences(application)
     private val history = ReadingHistory(application)
-    private val favoriteTracking = FavoriteTracking(viewModelScope, library, source::updatedDetail)
-    val favoriteCatalogs = favoriteTracking.state
     private val _downloadMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val downloadMessages = _downloadMessages.asSharedFlow()
     val followedComics = app.follows.comics
@@ -218,9 +216,6 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     fun reauthorizeDownloadLocation(expected: Uri, selected: Uri) = offline.reauthorizeLocation(expected, selected)
     fun transferExistingDownloads(type: DownloadTransfer) = offline.transferExisting(type)
     fun observeReading(comicIds: Set<String>) = history.observeBooks(comicIds)
-    fun checkFavoriteUpdates(accountId: String, revision: Int, ids: Set<String>) =
-        favoriteTracking.check(accountId, revision, ids)
-    fun pauseFavoriteUpdates() = favoriteTracking.pause()
     fun followNotificationsEnabled() = app.follows.notificationsEnabled()
     fun setFollowedComics(comics: List<ComicSummary>, enabled: Boolean) {
         viewModelScope.launch {

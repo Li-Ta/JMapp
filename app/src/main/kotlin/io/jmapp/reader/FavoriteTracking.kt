@@ -33,9 +33,10 @@ internal data class FavoriteCatalog(val comic: ComicDetail, val initialChapterId
     }
 }
 
+internal data class FavoriteUpdateScope(val accountId: String, val folderId: Int, val revision: Int)
+
 internal data class FavoriteTrackingState(
-    val accountId: String? = null,
-    val revision: Int = -1,
+    val updateScope: FavoriteUpdateScope? = null,
     val catalogs: Map<String, FavoriteCatalog> = emptyMap(),
     val failed: Set<String> = emptySet(),
     val checking: Boolean = false,
@@ -53,21 +54,23 @@ internal class FavoriteTracking(
     private var request: Job? = null
     private var requestedIds = emptySet<String>()
 
-    fun check(accountId: String, revision: Int, ids: Set<String>) {
+    fun check(updateScope: FavoriteUpdateScope, ids: Set<String>, isCurrent: () -> Boolean) {
         val old = _state.value
-        val replace = old.accountId != accountId || old.revision != revision
+        val replace = old.updateScope != updateScope
         if (!replace && requestedIds == ids && request?.isActive == true) return
         request?.cancel()
         requestedIds = ids
-        val previous = if (replace) FavoriteTrackingState(accountId, revision) else old
+        val previous = if (replace) FavoriteTrackingState(updateScope) else old
         val pending = ids.filterNot(previous::isChecked)
         _state.value = previous.copy(checking = pending.isNotEmpty())
         if (pending.isEmpty()) return
         request = scope.launch {
             for (id in pending) {
+                if (!isCurrent()) break
                 val catalog = try {
                     val comic = loadCatalog(id)
                     ensureActive()
+                    if (!isCurrent()) break
                     val newest = comic.chapters.lastOrNull()?.id ?: throw SourceException("图源没有返回章节目录")
                     FavoriteCatalog(comic, library.favoriteBaseline(id, newest))
                 } catch (error: CancellationException) {
@@ -76,6 +79,7 @@ internal class FavoriteTracking(
                     null
                 }
                 ensureActive()
+                if (!isCurrent()) break
                 _state.update {
                     if (catalog == null) it.copy(failed = it.failed + id)
                     else it.copy(catalogs = it.catalogs + (id to catalog))
