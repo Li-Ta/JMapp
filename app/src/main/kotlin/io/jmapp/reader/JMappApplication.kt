@@ -1,0 +1,14 @@
+package io.jmapp.reader
+
+import android.app.Application
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+internal class JMappApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val diskCache by lazy { ReaderDiskCache(this) }
+    val source by lazy { JmComicSource(diskCache) }
+    val offline by lazy { OfflineDownloads(this, source, appScope) }
+    val follows by lazy { FollowUpdates(this, appScope, source::updatedDetail) }
+}

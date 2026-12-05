@@ -1,0 +1,481 @@
+
+package io.jmapp.reader
+
+import android.graphics.Bitmap
+import android.util.Log
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
+
+private val ReaderBackground = Color(0xFF121715)
+private val PageBackground = Color(0xFF1A221E)
+private val ReaderInk = Color(0xFFE5EFE6)
+private val PageRetryDelays = longArrayOf(900L, 2_200L)
+
+@Composable
+internal fun ReaderScreen(
+    destination: Screen.Reader,
+    state: LoadState<List<MangaPage>>,
+    narrow: Boolean,
+    saveMessage: String?,
+    onRetry: () -> Unit,
+    onPosition: (ChapterReading) -> Unit,
+    onChapter: (Chapter) -> Unit,
+    onDownloadNext: (Chapter, DownloadTask?) -> Unit,
+    downloadState: DownloadsState?,
+    immersive: Boolean,
+    onToggleImmersive: () -> Unit,
+    screenMoves: Flow<Int>,
+    modifier: Modifier = Modifier,
+) {
+    when (state) {
+        LoadState.Loading -> CenteredContent(modifier) { LoadingPanel("正在打开章节") }
+        is LoadState.Failed -> CenteredContent(modifier) { StatusPanel(state.message, "重试", onRetry) }
+        is LoadState.Ready -> BoxWithConstraints(
+            modifier = modifier.fillMaxSize().background(ReaderBackground),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            val pageWidth = if (narrow) minOf(maxWidth * 0.82f, 540.dp) else minOf(maxWidth, 720.dp)
+            val widthPixels = with(LocalDensity.current) { pageWidth.roundToPx() }.coerceAtLeast(1)
+            var latestPosition by remember { mutableStateOf(destination.start) }
+            val start = remember(narrow) { latestPosition }
+            key(narrow) {
+                ChapterPages(
+                    destination = destination,
+                    pages = state.data,
+                    widthPixels = widthPixels,
+                    start = start,
+                    downloadState = downloadState,
+                    saveMessage = saveMessage,
+                    onPosition = { reading ->
+                        latestPosition = reading.position
+                        onPosition(reading)
+                    },
+                    onChapter = onChapter,
+                    onDownloadNext = onDownloadNext,
+                    immersive = immersive,
+                    onToggleImmersive = onToggleImmersive,
+                    screenMoves = screenMoves,
+                    modifier = Modifier.width(pageWidth).fillMaxHeight(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChapterPages(
+    destination: Screen.Reader,
+    pages: List<MangaPage>,
+    widthPixels: Int,
+    start: ReadingPosition,
+    downloadState: DownloadsState?,
+    saveMessage: String?,
+    onPosition: (ChapterReading) -> Unit,
+    onChapter: (Chapter) -> Unit,
+    onDownloadNext: (Chapter, DownloadTask?) -> Unit,
+    immersive: Boolean,
+    onToggleImmersive: () -> Unit,
+    screenMoves: Flow<Int>,
+    modifier: Modifier,
+) {
+    val comic = destination.comic
+    val chapterIndex = comic.chapters.indexOfFirst { it.id == destination.chapter.id }
+    val previous = comic.chapters.getOrNull(chapterIndex - 1)
+    val next = comic.chapters.getOrNull(chapterIndex + 1)
+    val startIndex = start.pageIndex.coerceIn(0, pages.lastIndex)
+    val initialOffset = if (startIndex == start.pageIndex) {
+        (start.offsetFraction * widthPixels / start.aspectRatio).roundToInt()
+    } else {
+        0
+    }
+    // https://developer.android.com/develop/ui/compose/lists#reacting-to-scroll-position
+    val scroll = rememberLazyListState(startIndex, initialOffset)
+    val currentPage by remember(scroll, pages.size) {
+        derivedStateOf { scroll.firstVisibleItemIndex.coerceAtMost(pages.lastIndex) + 1 }
+    }
+    val saveLatest by rememberUpdatedState(onPosition)
+    val toggleImmersive by rememberUpdatedState(onToggleImmersive)
+    val pageWidth by rememberUpdatedState(widthPixels)
+    var lastImageHeight by remember(pages) { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var showPageJump by rememberSaveable { mutableStateOf(false) }
+    var weakNetwork by remember(pages) { mutableStateOf(false) }
+    val loaded = remember(pages, widthPixels) { mutableStateMapOf<Int, Boolean>() }
+    val saveCurrent = {
+        scroll.chapterReading(pages.lastIndex, pageWidth, lastImageHeight)?.let(saveLatest)
+    }
+
+    LaunchedEffect(scroll, screenMoves) {
+        screenMoves.collectLatest { direction ->
+            scroll.animateScrollBy((scroll.layoutInfo.viewportEndOffset - scroll.layoutInfo.viewportStartOffset) * direction.toFloat())
+        }
+    }
+
+    if (showPageJump) {
+        PageJumpDialog(pages.size, onClose = { showPageJump = false }) { page ->
+            showPageJump = false
+            // https://developer.android.com/develop/ui/compose/lists#controlling-scroll-position
+            scope.launch { scroll.scrollToItem(page - 1) }
+        }
+    }
+
+    LaunchedEffect(scroll, pages, widthPixels) {
+        // Cancel prefetch when visible pages change or a timeout puts the reader in weak-network mode.
+        // https://developer.android.com/develop/ui/compose/side-effects#snapshotFlow
+        snapshotFlow {
+            val visible = scroll.layoutInfo.visibleItemsInfo.map { it.index }.filter { it in pages.indices }
+            visible.lastOrNull()?.takeIf { !weakNetwork && !scroll.isScrollInProgress && visible.all { loaded[it] == true } }
+        }.collectLatest { lastVisible ->
+                if (lastVisible == null) return@collectLatest
+                val end = minOf(lastVisible + 2, pages.lastIndex)
+                for (index in lastVisible + 1..end) {
+                    try {
+                        pages[index].preload(widthPixels)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (error.isPageTimeout()) {
+                            weakNetwork = true
+                            break
+                        }
+                    }
+                }
+            }
+    }
+
+    LaunchedEffect(scroll, pages.size) {
+        snapshotFlow {
+            if (scroll.isScrollInProgress) null else scroll.chapterReading(pages.lastIndex, pageWidth, lastImageHeight)
+        }.filterNotNull().collect { saveLatest(it) }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        saveCurrent()
+    }
+    DisposableEffect(scroll, pages.size) {
+        onDispose { saveCurrent() }
+    }
+
+    Column(modifier) {
+        if (!immersive) Row(
+                Modifier.fillMaxWidth().padding(horizontal = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = { showPageJump = true }) {
+                Text("第 $currentPage / ${pages.size} 页", color = ReaderInk)
+            }
+            (saveMessage ?: "弱网模式".takeIf { weakNetwork })?.let {
+                Text(it, color = Color(0xFFFFC8A2), style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        if (!immersive) LinearProgressIndicator(
+            progress = { currentPage.toFloat() / pages.size },
+            modifier = Modifier.fillMaxWidth(),
+            color = Color(0xFF9BDCBA),
+            trackColor = Color(0xFF284036),
+        )
+        LazyColumn(
+            state = scroll,
+            modifier = Modifier.fillMaxWidth().weight(1f).pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val up = waitForUpOrCancellation()
+                    if (up != null && down.position.x in (size.width * 0.22f)..(size.width * 0.78f) &&
+                        down.position.y in (size.height * 0.22f)..(size.height * 0.78f)
+                    ) {
+                        toggleImmersive()
+                    }
+                }
+            },
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            itemsIndexed(pages, key = { index, _ -> index }) { index, page ->
+                val visible by remember(scroll, index) {
+                    derivedStateOf { scroll.layoutInfo.visibleItemsInfo.any { it.index == index } }
+                }
+                ReaderImage(
+                    page = page,
+                    index = index,
+                    widthPixels = widthPixels,
+                    visible = visible,
+                    onLoaded = { ready -> if (ready) loaded[index] = true else loaded.remove(index) },
+                    onTimeout = { weakNetwork = true },
+                    placeholderRatio = if (index == startIndex) start.aspectRatio else 0.7f,
+                    onImageHeight = if (index == pages.lastIndex) {
+                        { height -> lastImageHeight = height }
+                    } else {
+                        null
+                    },
+                )
+            }
+            item(key = "chapter-navigation") {
+                Surface(color = ReaderBackground, contentColor = ReaderInk) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val previousKey = previous?.let { OfflineKey(comic.summary.id, it.id) }
+                        val nextKey = next?.let { OfflineKey(comic.summary.id, it.id) }
+                        val previousReady = previousKey != null &&
+                            (downloadState == null || downloadState.saved.any { it.key == previousKey })
+                        val nextReady = nextKey != null &&
+                            (downloadState == null || downloadState.saved.any { it.key == nextKey })
+                        val task = downloadState?.tasks?.firstOrNull { it.key == nextKey }
+                        val nextAction = when {
+                            nextReady || next == null -> "下一章"
+                            task?.failureType == DownloadFailureType.Location -> "重新授权下载位置"
+                            task?.error != null -> "重试下载下一章"
+                            task?.paused == true -> "继续下载下一章"
+                            task?.waitingForSpace == true -> "检查空间并继续"
+                            task != null -> downloadState.waitReason(task)?.label
+                                ?: if (downloadState.active == task.key) "正在下载下一章" else "已加入下载队列"
+                            else -> "下载下一章"
+                        }
+                        val canDownloadNext = next != null && downloadState != null &&
+                            !downloadState.loading && !downloadState.cancelling && task?.runnable != true
+                        TextButton(onClick = {
+                            saveCurrent()
+                            previous?.let(onChapter)
+                        }, enabled = previousReady) {
+                            Text("上一章", color = if (previousReady) ReaderInk else Color(0xFF8C9A91))
+                        }
+                        TextButton(onClick = {
+                            next?.let { chapter ->
+                                if (nextReady) {
+                                    saveCurrent()
+                                    onChapter(chapter)
+                                } else {
+                                    onDownloadNext(chapter, task)
+                                }
+                            }
+                        }, enabled = nextReady || canDownloadNext) {
+                            Text(nextAction, color = if (nextReady || canDownloadNext) ReaderInk else Color(0xFF8C9A91))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageJumpDialog(total: Int, onClose: () -> Unit, onJump: (Int) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    val page = text.toIntOrNull()?.takeIf { it in 1..total }
+    val submit: () -> Unit = { if (page != null) onJump(page) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("跳到指定页") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.filter { digit -> digit in '0'..'9' }.take(9) },
+                label = { Text("页码") },
+                supportingText = { Text("请输入 1 到 $total") },
+                isError = text.isNotEmpty() && page == null,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { submit() }),
+            )
+        },
+        confirmButton = { TextButton(onClick = submit, enabled = page != null) { Text("跳转") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
+}
+
+@Composable
+internal fun ChapterPicker(
+    chapters: List<Chapter>,
+    progress: Map<String, ChapterReading>,
+    current: Chapter,
+    onSelect: (Chapter) -> Unit,
+    onClose: () -> Unit,
+) {
+    val currentIndex = chapters.indexOf(current).coerceAtLeast(0)
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("章节目录") },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                state = rememberLazyListState(currentIndex),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(chapters, key = Chapter::id) { chapter ->
+                    ChapterRow(chapter, progress[chapter.id], current = chapter == current) {
+                        onSelect(chapter)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
+    )
+}
+
+// https://developer.android.com/reference/kotlin/androidx/compose/foundation/lazy/LazyListLayoutInfo#viewportEndOffset()
+private fun LazyListState.chapterReading(lastIndex: Int, widthPixels: Int, lastImageHeight: Int): ChapterReading? {
+    val layout = layoutInfo
+    val index = firstVisibleItemIndex.coerceAtMost(lastIndex)
+    val itemSize = layout.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: return null
+    if (itemSize <= 0) return null
+    val position = ReadingPosition(
+        pageIndex = index,
+        offsetFraction = (firstVisibleItemScrollOffset.toFloat() / itemSize).coerceIn(0f, 0.999f),
+        aspectRatio = (widthPixels.toFloat() / itemSize).coerceIn(0.04f, 12f),
+    )
+    val lastPage = layout.visibleItemsInfo.firstOrNull { it.index == lastIndex }
+    val finished = lastImageHeight > 0 && lastPage != null && lastPage.size == lastImageHeight &&
+        lastPage.offset + lastPage.size <= layout.viewportEndOffset
+    return ChapterReading(position, finished)
+}
+
+@Composable
+private fun ReaderImage(
+    page: MangaPage,
+    index: Int,
+    widthPixels: Int,
+    placeholderRatio: Float,
+    visible: Boolean,
+    onLoaded: (Boolean) -> Unit,
+    onTimeout: () -> Unit,
+    onImageHeight: ((Int) -> Unit)?,
+) {
+    var aspectRatio by rememberSaveable { mutableFloatStateOf(placeholderRatio) }
+    var bitmap by remember(page, widthPixels) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(page) { mutableStateOf(false) }
+    var attempts by remember(page) { mutableIntStateOf(0) }
+    var retrying by remember(page) { mutableStateOf(false) }
+    val reportLoaded by rememberUpdatedState(onLoaded)
+    val reportTimeout by rememberUpdatedState(onTimeout)
+
+    DisposableEffect(page, widthPixels) { onDispose { reportLoaded(false) } }
+    LaunchedEffect(page, widthPixels, attempts, visible) {
+        if (!visible || bitmap != null) return@LaunchedEffect
+        failed = false
+        retrying = false
+        for (attempt in 0..PageRetryDelays.size) {
+            try {
+                val image = page.load(widthPixels)
+                aspectRatio = (image.width.toFloat() / image.height).coerceIn(0.04f, 12f)
+                bitmap = image
+                reportLoaded(true)
+                return@LaunchedEffect
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val timeout = error.isPageTimeout()
+                if (timeout) reportTimeout()
+                if (timeout && attempt < PageRetryDelays.size) {
+                    retrying = true
+                    delay(PageRetryDelays[attempt])
+                } else {
+                    val causes = generateSequence<Throwable>(error) { it.cause }.take(4).toList()
+                    val type = causes.joinToString(" / ") { it.javaClass.simpleName }
+                    val status = causes.firstNotNullOfOrNull { Regex("code: ([0-9]{3})").find(it.message.orEmpty())?.groupValues?.get(1) }
+                    Log.w("JMapp", "Chapter image load failed ($type)" + (status?.let { " HTTP $it" } ?: ""))
+                    failed = true
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
+
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(aspectRatio).background(PageBackground),
+        contentAlignment = Alignment.Center,
+    ) {
+        val image = bitmap
+        when {
+            image != null -> {
+                val measure = if (onImageHeight == null) {
+                    Modifier
+                } else {
+                    val reportHeight by rememberUpdatedState(onImageHeight)
+                    DisposableEffect(page) { onDispose { reportHeight(0) } }
+                    Modifier.onSizeChanged { reportHeight(it.height) }
+                }
+                Image(
+                    bitmap = remember(image) { image.asImageBitmap() },
+                    contentDescription = "第 ${index + 1} 页图片",
+                    modifier = Modifier.fillMaxSize().then(measure),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+            failed -> TextButton(onClick = { attempts++ }) {
+                Text("第 ${index + 1} 页加载失败 · 重试", color = ReaderInk)
+            }
+            retrying -> Text("第 ${index + 1} 页正在重试", color = ReaderInk,
+                style = MaterialTheme.typography.bodySmall)
+            else -> CircularProgressIndicator(Modifier.size(23.dp), color = Color(0xFF9BDCBA), strokeWidth = 2.dp)
+        }
+    }
+}

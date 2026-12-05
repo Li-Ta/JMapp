@@ -1,0 +1,307 @@
+
+package io.jmapp.reader
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import io.github.jukomu.jmcomic.api.enums.Category
+import io.github.jukomu.jmcomic.api.enums.ClientType
+import io.github.jukomu.jmcomic.api.enums.OrderBy
+import io.github.jukomu.jmcomic.api.enums.SearchMainTag
+import io.github.jukomu.jmcomic.api.model.JmAlbum
+import io.github.jukomu.jmcomic.api.model.JmAlbumMeta
+import io.github.jukomu.jmcomic.api.model.JmImage
+import io.github.jukomu.jmcomic.api.model.SearchQuery
+import io.github.jukomu.jmcomic.core.JmComic
+import io.github.jukomu.jmcomic.core.client.impl.JmApiClient
+import io.github.jukomu.jmcomic.core.config.JmConfiguration
+import io.github.jukomu.jmcomic.core.net.OkHttpBuilder
+import okhttp3.Interceptor
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
+import java.net.URI
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import javax.net.ssl.SSLException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+
+internal interface ComicSource {
+    suspend fun recommendations(): List<ComicSummary>
+    suspend fun categories(): List<ComicCategory>
+    suspend fun categoryComics(category: ComicCategory, page: Int): SearchPage
+    suspend fun search(term: SearchTerm, page: Int): SearchPage
+    suspend fun detail(id: String): ComicDetail
+    suspend fun pages(chapterId: String): List<MangaPage>
+}
+
+internal open class SourceException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+internal class JmComicSource(private val diskCache: ReaderDiskCache) : ComicSource {
+    private val clientLock = Mutex()
+    private var currentClient: JmApiClient? = null
+    private var updatesClient: JmApiClient? = null
+    private val imageSlots = Semaphore(3)
+    private val imagePriority = ImageRequestPriority()
+    private val imageLocks = Array(16) { Mutex() }
+    private val chapterImages = ChapterImages()
+    private val images = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
+    private val numberQuery = Regex("^(?:JM\\s*)?([0-9]+)$", RegexOption.IGNORE_CASE)
+
+    private suspend fun client(): JmApiClient = clientLock.withLock {
+        currentClient ?: newJmClient().also { currentClient = it }
+    }
+
+    private suspend fun freshClient(): JmApiClient = clientLock.withLock {
+        updatesClient ?: newJmClient(cacheAlbums = false).also { updatesClient = it }
+    }
+
+    // https://jmcomic-api-java.readthedocs.io/zh-cn/latest/features/discovery/
+    override suspend fun recommendations(): List<ComicSummary> = withContext(Dispatchers.IO) {
+        val api = client()
+        api.getRandomRecommend().orEmpty()
+            .ifEmpty { api.getLatest(1).content().orEmpty() }
+            .map { it.summary(api) }.filter { it.id.isNotBlank() }.distinctBy(ComicSummary::id)
+    }
+
+    override suspend fun categories(): List<ComicCategory> = withContext(Dispatchers.IO) {
+        val categories = client().getCategoriesList().categories().orEmpty().mapNotNull { item ->
+            val all = item.id() == "0"
+            val code = if (all) Category.ALL.value else item.slug().orEmpty()
+            if (code.isBlank() || (!all && item.name().isNullOrBlank())) return@mapNotNull null
+            ComicCategory(item.id(), if (all) "全部" else item.name(), code, item.type() == "search")
+        }.distinctBy(ComicCategory::id)
+        if (categories.isEmpty()) throw SourceException("图源没有返回分类")
+        categories
+    }
+
+    override suspend fun categoryComics(category: ComicCategory, page: Int): SearchPage =
+        withContext(Dispatchers.IO) {
+            val api = client()
+            val query = SearchQuery.Builder().page(page).orderBy(OrderBy.LATEST)
+            val filter = Category.values().firstOrNull { it.value == category.code }
+            val result = if (filter != null) {
+                api.getCategories(query.category(filter).build())
+            } else if (category.searchBySlug) {
+                api.search(query.text(category.code).build())
+            } else {
+                throw SourceException("暂时无法筛选这个分类")
+            }
+            SearchPage(
+                entries = result.content().orEmpty().map { it.summary(api) }.filter { it.id.isNotBlank() },
+                hasNext = page < result.totalPages(),
+            )
+        }
+
+    override suspend fun search(term: SearchTerm, page: Int): SearchPage =
+        withContext(Dispatchers.IO) {
+            val api = client()
+            val id = if (term.mode == SearchMode.Keyword) numberQuery.matchEntire(term.text)?.groupValues?.get(1) else null
+            if (id != null) {
+                return@withContext SearchPage(listOf(api.getAlbum(id).summary(api)), false)
+            }
+            val query = SearchQuery.Builder().text(term.text).page(page)
+            if (term.mode == SearchMode.Tag) query.mainTag(SearchMainTag.TAG)
+            val response = api.search(query.build())
+            SearchPage(
+                entries = response.content().orEmpty().map { it.summary(api) },
+                hasNext = page < response.totalPages(),
+            )
+        }
+
+    override suspend fun detail(id: String): ComicDetail = loadDetail(id, fresh = false)
+
+    suspend fun updatedDetail(id: String): ComicDetail = loadDetail(id, fresh = true)
+
+    private suspend fun loadDetail(id: String, fresh: Boolean): ComicDetail = withContext(Dispatchers.IO) {
+        val api = if (fresh) freshClient() else client()
+        val album = api.getAlbum(id)
+        ComicDetail(
+            summary = album.summary(api),
+            description = album.description().orEmpty().trim(),
+            tags = album.tags().orEmpty().filter { it.isNotBlank() },
+            chapters = album.orderedChapters(),
+            needsPurchase = album.price()?.toBigDecimalOrNull()?.signum() == 1,
+        )
+    }
+
+    override suspend fun pages(chapterId: String): List<MangaPage> = withContext(Dispatchers.IO) {
+        chapterManifest(chapterId).map { image ->
+            MangaPage(
+                load = { width -> loadPage(image, width, visible = true) },
+                preload = { width -> loadPage(image, width, visible = false) },
+            )
+        }
+    }
+
+    suspend fun downloadPages(chapterId: String): List<DownloadPage> = withContext(Dispatchers.IO) {
+        chapterManifest(chapterId).map { image ->
+            val fetch: suspend () -> ByteArray = {
+                withContext(Dispatchers.IO) {
+                    val key = chapterImages.cacheKey(image)
+                    diskCache.read(key) ?: imagePriority.background {
+                        diskCache.read(key) ?: chapterImages.fetch(image)
+                    }
+                }
+            }
+            val url = image.downloadUrl.toHttpUrlOrNull()
+            val page = listOf(image.photoId(), image.scrambleId(), image.filename(), url?.encodedPath, url?.queryParameter("v"))
+            DownloadPage(digest(page.joinToString("\n")), fetch)
+        }
+    }
+
+    private suspend fun chapterManifest(chapterId: String): List<JmImage> {
+        val api = client()
+        val chapterImages = api.getComicRead(chapterId).images().orEmpty()
+            .ifEmpty { api.getPhoto(chapterId).images().orEmpty() }
+        if (chapterImages.isEmpty()) throw SourceException("这一章没有可阅读的图片")
+        return chapterImages.sortedBy { it.sortOrder() }.map { it.resolveAddress() }
+    }
+
+    private suspend fun loadPage(image: JmImage, width: Int, visible: Boolean): Bitmap =
+        withContext(Dispatchers.IO) {
+            val diskKey = chapterImages.cacheKey(image)
+            val memoryKey = "$diskKey:$width"
+            val lock = imageLocks[diskKey.hashCode() and imageLocks.lastIndex]
+            images.get(memoryKey) ?: lock.withLock {
+                images.get(memoryKey) ?: imageSlots.withPermit {
+                    val generation = diskCache.generation
+                    val saved = diskCache.read(diskKey)?.let { bytes ->
+                        try {
+                            decodePage(bytes, width)
+                        } catch (_: IOException) {
+                            diskCache.remove(diskKey)
+                            null
+                        }
+                    }
+                    val bitmap = saved ?: run {
+                        val loadAndCache: suspend () -> Bitmap = {
+                            val bytes = chapterImages.fetch(image)
+                            decodePage(bytes, width).also { diskCache.write(diskKey, bytes, generation) }
+                        }
+                        if (visible) imagePriority.visible(loadAndCache) else loadAndCache()
+                    }
+                    if (diskCache.generation == generation) images.put(memoryKey, bitmap)
+                    bitmap
+                }
+            }
+        }
+
+    fun clearImageMemory() = images.evictAll()
+}
+
+private fun JmAlbum.orderedChapters(): List<Chapter> = photoMetas().orEmpty()
+    .filter { !it.id().isNullOrBlank() }.distinctBy { it.id() }.sortedBy { it.sortOrder() }
+    .mapIndexed { index, chapter ->
+        Chapter(chapter.id(), chapter.title().orEmpty().trim().ifBlank { "第 ${index + 1} 章" })
+    }.ifEmpty { listOf(Chapter(id(), "全一章")) }
+
+// https://jmcomic-api-java.readthedocs.io/zh-cn/latest/android/
+internal fun newJmClient(
+    sessionHost: String? = null,
+    interceptor: Interceptor? = null,
+    cacheAlbums: Boolean = true,
+): JmApiClient {
+    val options = JmConfiguration.Builder()
+        .clientType(ClientType.API)
+        .timeout(Duration.ofSeconds(12))
+        .imageTimeout(Duration.ofSeconds(18))
+        .retryTimes(1)
+    if (sessionHost != null) options.apiDomains(listOf(sessionHost))
+    if (!cacheAlbums) options.cacheSize(0)
+    val configuration = options.build()
+    val client = if (interceptor == null) {
+        JmComic.newApiClientAsync(configuration).get(30, TimeUnit.SECONDS)
+    } else {
+        val context = OkHttpBuilder.build(configuration)
+        val http = context.client.newBuilder().addInterceptor(interceptor).build()
+        JmApiClient(configuration, http, context.cookieManager, context.domainManager)
+    }
+    try {
+        if (interceptor != null) client.initializeAsync().get(30, TimeUnit.SECONDS)
+        if (sessionHost != null) client.useDomain(sessionHost)
+        return client
+    } catch (e: Exception) {
+        client.close()
+        throw e
+    }
+}
+
+private fun JmImage.resolveAddress(): JmImage {
+    // The reader endpoint can return an absolute URL in the image field. Preserve it.
+    val suppliedAddress = filename().httpsImage() ?: return this
+    val address = try {
+        URI(suppliedAddress)
+    } catch (_: Exception) {
+        throw SourceException("图源返回了无效的图片地址")
+    }
+    val file = address.path.orEmpty().substringAfterLast('/')
+    if (address.host == null || address.userInfo != null || file.isBlank()) {
+        throw SourceException("图源返回了无效的图片地址")
+    }
+    return JmImage(photoId(), scrambleId(), file, suppliedAddress, null, sortOrder())
+}
+
+internal fun decodePage(bytes: ByteArray, width: Int): Bitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        throw SourceException("图源返回了无法读取的图片")
+    }
+
+    var sampleSize = 1
+    while (
+        bounds.outWidth / (sampleSize * 2) >= width ||
+        (bounds.outWidth / sampleSize).toLong() * (bounds.outHeight / sampleSize) > 5_000_000
+    ) {
+        sampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        ?: throw SourceException("图片解码失败")
+}
+
+private fun JmAlbum.summary(api: JmApiClient) = ComicSummary(
+    id = id(),
+    title = title().orEmpty().trim().ifBlank { "JM${id()}" },
+    author = authors().orEmpty().filter { it.isNotBlank() }.joinToString(" · "),
+    cover = api.coverImage(id(), image()),
+)
+
+internal fun JmAlbumMeta.summary(api: JmApiClient) = ComicSummary(
+    id = id(),
+    title = title().orEmpty().trim().ifBlank { "JM${id()}" },
+    author = authors().orEmpty().filter { it.isNotBlank() }.joinToString(" · "),
+    cover = api.coverImage(id(), image()),
+)
+
+private fun JmApiClient.coverImage(albumId: String, supplied: String?): String? =
+    supplied.httpsImage() ?: albumId.takeIf { it.isNotEmpty() && it.all { digit -> digit in '0'..'9' } }
+        ?.let { getAlbumCoverUrl(it, COVER_IMAGE_HOST, "_3x4") }
+
+private fun String?.httpsImage(): String? = when {
+    this == null -> null
+    startsWith("https://") -> this
+    startsWith("//") -> "https:$this"
+    else -> null
+}
+
+internal fun Exception.sourceMessage(): String {
+    val causes = generateSequence<Throwable>(this) { it.cause }.take(8).toList()
+    return when {
+        this is SourceException -> message.orEmpty()
+        causes.any { it is UnknownHostException } -> "无法连接图源，请检查网络"
+        causes.any { it is SSLException } -> "图源的 HTTPS 连接失败"
+        causes.any { it is SocketTimeoutException || it is TimeoutException } -> "图源响应超时，请重试"
+        else -> "图源暂时无法返回内容，请重试"
+    }
+}
