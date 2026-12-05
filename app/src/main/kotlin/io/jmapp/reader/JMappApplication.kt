@@ -12,4 +12,5 @@ internal class JMappApplication : Application() {
     val offline by lazy { OfflineDownloads(this, source, appScope) }
     val follows by lazy { FollowUpdates(this, appScope, source::updatedDetail) }
     val updates by lazy { AppUpdates(this, appScope) }
+    val updateDownloads by lazy { AppUpdateDownloads(this, appScope) }
 }

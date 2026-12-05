@@ -18,12 +18,13 @@ import org.json.JSONException
 import org.json.JSONObject
 
 private const val GITHUB_REPOSITORY_ID = 1484192403L
-internal const val JMAPP_PROJECT_URL = "https://github.com/Li-Ta/JMapp"
 private const val DISMISSED_TAG = "dismissed_tag"
 
-internal data class AppRelease(val tag: String, val pageUrl: String, val downloadUrl: String) {
+internal data class AppRelease(val tag: String, val apk: AppReleaseApk, val notes: String) {
     val version: String get() = tag.removePrefix("v")
 }
+
+internal data class AppReleaseApk(val url: String, val bytes: Long, val sha256: String?)
 
 internal sealed interface AppUpdateStatus {
     data object Waiting : AppUpdateStatus
@@ -120,29 +121,35 @@ internal fun readLatestAppRelease(json: JSONObject, installedVersion: String): A
         return AppUpdateStatus.Unavailable("GitHub 暂无可识别的正式版本")
     }
     if (latest <= installed) return AppUpdateStatus.UpToDate
-    val pageUrl = json.optString("html_url").asGitHubLink()
-        ?: return AppUpdateStatus.Unavailable("GitHub 未提供有效的发布页链接")
     val assets = json.optJSONArray("assets")
     val apks = (0 until (assets?.length() ?: 0)).mapNotNull { index ->
         val asset = assets?.optJSONObject(index) ?: return@mapNotNull null
         val name = asset.optString("name")
-        if (!name.endsWith(".apk", ignoreCase = true) || asset.optString("state") != "uploaded" || asset.optLong("size") <= 0) {
+        val bytes = asset.optLong("size")
+        if (!name.endsWith(".apk", ignoreCase = true) || asset.optString("state") != "uploaded" || bytes <= 0) {
             return@mapNotNull null
         }
-        asset.optString("browser_download_url").asGitHubLink()?.let { name to it }
+        val url = asset.optString("browser_download_url").asGitHubApkLink() ?: return@mapNotNull null
+        val sha256 = asset.optString("digest").removePrefix("sha256:").takeIf { Sha256.matches(it) }
+        name to AppReleaseApk(url, bytes, sha256)
     }.toMap()
-    if (apks.isEmpty()) {
-        return AppUpdateStatus.Unavailable("GitHub 上的 $tag 暂未提供可安装的 APK")
-    }
-    val download = apks["JMapp-$version.apk"] ?: apks.values.singleOrNull() ?: pageUrl
-    return AppUpdateStatus.Available(AppRelease(tag, pageUrl, download))
+    val apk = apks["JMapp-$version.apk"] ?: apks.values.singleOrNull()
+        ?: return AppUpdateStatus.Unavailable(
+            if (apks.isEmpty()) "GitHub 上的 $tag 暂未提供可安装的 APK" else "GitHub 上的 $tag 没有标明通用安装包",
+        )
+    val notes = (json.opt("body") as? String).orEmpty().trim().take(6000)
+    return AppUpdateStatus.Available(AppRelease(tag, apk, notes))
 }
 
-private fun String.asGitHubLink(): String? = toHttpUrlOrNull()?.takeIf {
-    it.isHttps && it.host == "github.com" && it.port == 443 && it.username.isEmpty() && it.password.isEmpty()
+private val Sha256 = Regex("[0-9a-fA-F]{64}")
+
+private fun String.asGitHubApkLink(): String? = toHttpUrlOrNull()?.takeIf {
+    it.isHttps && it.host == "github.com" && it.port == 443 && it.username.isEmpty() && it.password.isEmpty() &&
+        it.pathSegments.size == 6 && it.pathSegments[2] == "releases" && it.pathSegments[3] == "download" &&
+        it.pathSegments.last().endsWith(".apk", ignoreCase = true)
 }?.toString()
 
-private data class ReleaseVersion(val major: Int, val minor: Int, val patch: Int) : Comparable<ReleaseVersion> {
+internal data class ReleaseVersion(val major: Int, val minor: Int, val patch: Int) : Comparable<ReleaseVersion> {
     override fun compareTo(other: ReleaseVersion): Int =
         compareValuesBy(this, other, ReleaseVersion::major, ReleaseVersion::minor, ReleaseVersion::patch)
 

@@ -58,7 +58,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,6 +97,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleLaunch(intent)
         val app = application as JMappApplication
         val offline = app.offline
+        val updateDownloads = app.updateDownloads
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 offline.state.map { state -> state.queueRevision.takeIf { state.hasRunnable } }.distinctUntilChanged().collect {
@@ -105,7 +105,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        setContent { JMTheme { JMApp(window, readerModel, viewModel(), openDownloadRequests, app.updates) } }
+        // https://developer.android.com/guide/components/activities/secure-bal
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                updateDownloads.state.collect { state ->
+                    val ready = state as? AppUpdateDownloadState.Ready ?: return@collect
+                    if (!ready.installRequested || !packageManager.canRequestPackageInstalls()) return@collect
+                    updateDownloads.requestInstall(ready.version, false)
+                    try {
+                        startActivity(updateInstallerIntent(this@MainActivity, ready.file))
+                    } catch (_: ActivityNotFoundException) {
+                        updateDownloads.requestInstall(ready.version, false, "找不到系统安装器")
+                    } catch (_: SecurityException) {
+                        updateDownloads.requestInstall(ready.version, false, "系统未允许 JMapp 安装应用，可重试授权")
+                    } catch (_: IllegalArgumentException) {
+                        updateDownloads.requestInstall(ready.version, false, "无法打开新版安装包，请清除安装包后重试")
+                    }
+                }
+            }
+        }
+        setContent {
+            JMTheme { JMApp(window, readerModel, viewModel(), openDownloadRequests, app.updates, updateDownloads) }
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -151,6 +172,7 @@ private fun JMApp(
     accountModel: AccountViewModel,
     openDownloadRequests: Int,
     updates: AppUpdates,
+    updateDownloads: AppUpdateDownloads,
 ) {
     val destination by model.screen.collectAsStateWithLifecycle()
     val tab by model.tab.collectAsStateWithLifecycle()
@@ -162,6 +184,7 @@ private fun JMApp(
     val favoriteEditor by accountModel.favoriteEditor.collectAsStateWithLifecycle()
     val favorites by accountModel.favorites.collectAsStateWithLifecycle()
     val updateState by updates.state.collectAsStateWithLifecycle()
+    val updateDownload by updateDownloads.state.collectAsStateWithLifecycle()
     var authorizationTarget by rememberSaveable { mutableStateOf<String?>(null) }
     // https://developer.android.com/reference/androidx/activity/result/contract/ActivityResultContracts.OpenDocumentTree
     val downloadLocationPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -180,22 +203,15 @@ private fun JMApp(
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         followNotificationsReady = model.followNotificationsEnabled()
     }
+    val context = LocalContext.current
+    var installAllowed by remember { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         followNotificationsReady = model.followNotificationsEnabled()
+        installAllowed = context.packageManager.canRequestPackageInstalls()
         updates.check()
     }
-    val context = LocalContext.current
     val searchScroll = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
-    val uiScope = rememberCoroutineScope()
-    val openGitHubLink: (String) -> Unit = { url ->
-        // https://developer.android.com/training/package-visibility/use-cases#open-urls
-        try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
-        } catch (_: ActivityNotFoundException) {
-            uiScope.launch { snackbar.showSnackbar("找不到可以打开 GitHub 链接的应用") }
-        }
-    }
     var showCache by rememberSaveable { mutableStateOf(false) }
     var showChapters by rememberSaveable { mutableStateOf(false) }
     var downloadComic by remember { mutableStateOf<ComicDetail?>(null) }
@@ -368,8 +384,11 @@ private fun JMApp(
             Screen.Browse.History -> ContinueScreen(recent, openProgress, modifier)
             Screen.Browse.About -> AboutScreen(
                 status = updateState.status,
+                download = updateDownload,
                 onCheck = { updates.check(manual = true) },
-                onOpenLink = openGitHubLink,
+                onDownload = updateDownloads::enqueue,
+                onInstall = { updateDownloads.requestInstall(it, true) },
+                onDiscard = updateDownloads::discard,
                 modifier = modifier,
             )
             Screen.Browse.Downloads -> {
@@ -614,14 +633,33 @@ private fun JMApp(
         ReaderControlsDialog(appearance, model::setVolumeKeyScroll, model::setKeepReaderAwake) { showReaderSettings = false }
     }
     val update = updateState.prompt
-    if (update != null && destination == Screen.Browse.Main && !showCache && downloadComic == null && favoriteEditor == null) {
+    val updateIdle = updateDownload == AppUpdateDownloadState.Idle || updateDownload is AppUpdateDownloadState.Failed
+    if (update != null && updateIdle && destination == Screen.Browse.Main && !showCache && downloadComic == null && favoriteEditor == null) {
         AppUpdateDialog(
             release = update,
             onDownload = {
                 updates.dismissPrompt()
-                openGitHubLink(update.downloadUrl)
+                model.showAbout()
+                updateDownloads.enqueue(update)
             },
             onDismiss = updates::dismissPrompt,
+        )
+    }
+    val readyUpdate = updateDownload as? AppUpdateDownloadState.Ready
+    if (readyUpdate?.installRequested == true && !installAllowed) {
+        AppUpdateInstallPermissionDialog(
+            onSettings = {
+                // https://developer.android.com/reference/android/provider/Settings#ACTION_MANAGE_UNKNOWN_APP_SOURCES
+                try {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.fromParts("package", context.packageName, null)))
+                } catch (_: ActivityNotFoundException) {
+                    updateDownloads.requestInstall(readyUpdate.version, false, "找不到系统的安装授权设置")
+                } catch (_: SecurityException) {
+                    updateDownloads.requestInstall(readyUpdate.version, false, "系统限制了安装授权，请检查设备设置")
+                }
+            },
+            onDismiss = { updateDownloads.requestInstall(readyUpdate.version, false) },
         )
     }
 }
