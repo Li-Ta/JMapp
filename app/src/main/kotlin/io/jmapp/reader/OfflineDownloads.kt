@@ -80,14 +80,19 @@ internal class OfflineComic(val comic: ComicDetail, entries: List<OfflineChapter
     fun chapterNumber(entry: OfflineChapter): Int =
         chapterNumbers[entry.chapter.id] ?: (entry.comic.chapters.indexOf(entry.chapter) + 1)
 
+    fun unreadCount(reading: ComicReading): Int = chapters.count { reading.chapters[it.chapter.id]?.finished != true }
+
     fun resumeChapter(reading: ComicReading): OfflineChapter? {
-        val last = reading.lastChapterId ?: return chapters.firstOrNull { reading.chapters[it.chapter.id]?.finished != true }
-        val local = chapters.firstOrNull { it.chapter.id == last }
-        if (reading.chapters[last]?.finished != true) return local
-        val catalog = if (comic.chapters.any { it.id == last }) comic else local?.comic ?: return null
-        val next = catalog.continueChapter(reading) ?: return null
-        return chapters.firstOrNull { it.chapter.id == next.id }
+        val unread = chapters.filter { reading.chapters[it.chapter.id]?.finished != true }
+        val last = reading.lastChapterId ?: return unread.firstOrNull()
+        unread.firstOrNull { it.chapter.id == last }?.let { return it }
+        val lastNumber = chapterNumbers[last] ?: chapters.firstOrNull { it.chapter.id == last }?.let(::chapterNumber)
+        return unread.firstOrNull { lastNumber == null || chapterNumber(it) > lastNumber } ?: unread.firstOrNull()
     }
+}
+
+internal enum class OfflineLibraryOrder(val title: String) {
+    Title("书名"), Downloaded("最近下载"), Read("最近阅读"),
 }
 
 internal fun List<OfflineChapter>.groupByComic(): List<OfflineComic> =

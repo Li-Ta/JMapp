@@ -38,6 +38,7 @@ internal class LibraryPreferences(context: Context) {
     private val downloadLocationKey = stringPreferencesKey("download_location")
     private val downloadFoldersKey = stringSetPreferencesKey("download_folders")
     private val downloadWifiOnlyKey = booleanPreferencesKey("downloads_wifi_only")
+    private val offlineOrderKey = stringPreferencesKey("downloads_library_order")
     private val data = store.data.catch { error ->
         if (error is IOException) emit(emptyPreferences()) else throw error
     }
@@ -45,6 +46,9 @@ internal class LibraryPreferences(context: Context) {
     val recentSearches = data.map { decodeSearches(it[recentKey]) }
     val cacheLimit = data.map { it[cacheLimitKey]?.takeIf(readerCacheLimits::contains) ?: DEFAULT_READER_CACHE_MIB }
     val downloadWifiOnly = data.map { it[downloadWifiOnlyKey] ?: false }
+    val offlineOrder = data.map { values ->
+        OfflineLibraryOrder.entries.firstOrNull { it.name == values[offlineOrderKey] } ?: OfflineLibraryOrder.Title
+    }
 
     suspend fun recordSearch(term: SearchTerm) {
         store.edit { preferences ->
@@ -124,6 +128,10 @@ internal class LibraryPreferences(context: Context) {
 
     suspend fun setDownloadWifiOnly(enabled: Boolean) {
         store.edit { it[downloadWifiOnlyKey] = enabled }
+    }
+
+    suspend fun setOfflineOrder(order: OfflineLibraryOrder) {
+        store.edit { it[offlineOrderKey] = order.name }
     }
 
     suspend fun favoriteBaseline(comicId: String, newestChapterId: String): String {

@@ -29,6 +29,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -92,6 +94,7 @@ internal fun ReaderScreen(
     destination: Screen.Reader,
     state: LoadState<List<MangaPage>>,
     width: ReaderWidth,
+    mode: ReaderMode,
     canPrefetchChapter: Boolean,
     saveMessage: String?,
     onRetry: () -> Unit,
@@ -107,7 +110,9 @@ internal fun ReaderScreen(
 ) {
     when (state) {
         LoadState.Loading -> CenteredContent(modifier) { LoadingPanel("正在打开章节") }
-        is LoadState.Failed -> CenteredContent(modifier) { StatusPanel(state.message, "重试", onRetry) }
+        is LoadState.Failed -> CenteredContent(modifier) {
+            StatusPanel("JM${destination.comic.summary.id} · ${destination.chapter.title}\n${state.message}", "重试", onRetry)
+        }
         is LoadState.Ready -> BoxWithConstraints(
             modifier = modifier.fillMaxSize().background(ReaderBackground),
             contentAlignment = Alignment.TopCenter,
@@ -115,11 +120,12 @@ internal fun ReaderScreen(
             val pageWidth = minOf(maxWidth * width.fraction, width.maxDp.dp)
             val widthPixels = with(LocalDensity.current) { pageWidth.roundToPx() }.coerceAtLeast(1)
             var latestPosition by remember { mutableStateOf(destination.start) }
-            val start = remember(width) { latestPosition }
-            key(width) {
+            val start = remember(width, mode) { latestPosition }
+            key(width, mode) {
                 ChapterPages(
                     destination = destination,
                     pages = state.data,
+                    mode = mode,
                     widthPixels = widthPixels,
                     start = start,
                     downloadState = downloadState,
@@ -146,6 +152,7 @@ internal fun ReaderScreen(
 private fun ChapterPages(
     destination: Screen.Reader,
     pages: List<MangaPage>,
+    mode: ReaderMode,
     widthPixels: Int,
     start: ReadingPosition,
     downloadState: DownloadsState?,
@@ -171,9 +178,13 @@ private fun ChapterPages(
         0
     }
     // https://developer.android.com/develop/ui/compose/lists#reacting-to-scroll-position
-    val scroll = rememberLazyListState(startIndex, initialOffset)
-    val currentPage by remember(scroll, pages.size) {
-        derivedStateOf { scroll.firstVisibleItemIndex.coerceAtMost(pages.lastIndex) + 1 }
+    val scroll = if (mode == ReaderMode.Vertical) rememberLazyListState(startIndex, initialOffset) else null
+    // https://developer.android.com/develop/ui/compose/layouts/pager
+    val pager = if (mode == ReaderMode.Horizontal) rememberPagerState(startIndex) { pages.size } else null
+    fun activePage(): Int = (scroll?.firstVisibleItemIndex ?: pager?.currentPage ?: startIndex).coerceIn(pages.indices)
+    fun isMoving(): Boolean = scroll?.isScrollInProgress ?: (pager?.isScrollInProgress == true)
+    val currentPage by remember(scroll, pager, pages.size) {
+        derivedStateOf { activePage() + 1 }
     }
     val saveLatest by rememberUpdatedState(onPosition)
     val toggleImmersive by rememberUpdatedState(onToggleImmersive)
@@ -186,13 +197,24 @@ private fun ChapterPages(
     var showPageJump by rememberSaveable { mutableStateOf(false) }
     var weakNetwork by remember(pages) { mutableStateOf(false) }
     val loaded = remember(pages, widthPixels) { mutableStateMapOf<Int, Boolean>() }
-    val saveCurrent = {
-        scroll.chapterReading(pages.lastIndex, pageWidth, lastImageHeight)?.let(saveLatest)
+    fun chapterReading(): ChapterReading? {
+        if (scroll != null) return scroll.chapterReading(pages.lastIndex, pageWidth, lastImageHeight)
+        val index = activePage()
+        val position = if (index == start.pageIndex) start else ReadingPosition(pageIndex = index)
+        val finished = index == pages.lastIndex && loaded[index] == true && pager?.settledPage == index
+        return ChapterReading(position, finished)
+    }
+    val saveCurrent: () -> Unit = {
+        chapterReading()?.let(saveLatest)
     }
 
-    LaunchedEffect(scroll, screenMoves) {
+    LaunchedEffect(scroll, pager, screenMoves) {
         screenMoves.collectLatest { direction ->
-            scroll.animateScrollBy((scroll.layoutInfo.viewportEndOffset - scroll.layoutInfo.viewportStartOffset) * direction.toFloat())
+            if (scroll != null) {
+                scroll.animateScrollBy((scroll.layoutInfo.viewportEndOffset - scroll.layoutInfo.viewportStartOffset) * direction.toFloat())
+            } else if (pager != null) {
+                pager.animateScrollToPage((pager.currentPage + direction).coerceIn(pages.indices))
+            }
         }
     }
 
@@ -200,18 +222,23 @@ private fun ChapterPages(
         PageJumpDialog(pages.size, onClose = { showPageJump = false }) { page ->
             showPageJump = false
             // https://developer.android.com/develop/ui/compose/lists#controlling-scroll-position
-            scope.launch { scroll.scrollToItem(page - 1) }
+            scope.launch {
+                if (scroll != null) scroll.scrollToItem(page - 1)
+                else pager?.scrollToPage(page - 1)
+            }
         }
     }
 
-    LaunchedEffect(lifecycle, scroll, pages, widthPixels, next) {
+    LaunchedEffect(lifecycle, scroll, pager, pages, widthPixels, next) {
         var nextAttempted = false
         // https://developer.android.com/develop/ui/compose/side-effects#snapshotFlow
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow {
-                val visible = scroll.layoutInfo.visibleItemsInfo.map { it.index }.filter { it in pages.indices }
+                val visible = if (scroll != null) {
+                    scroll.layoutInfo.visibleItemsInfo.map { it.index }.filter { it in pages.indices }
+                } else listOfNotNull(pager?.settledPage)
                 val last = visible.lastOrNull()?.takeIf {
-                    !weakNetwork && !scroll.isScrollInProgress && visible.all { loaded[it] == true }
+                    !weakNetwork && !isMoving() && visible.all { loaded[it] == true }
                 }
                 last?.let { it to allowNext }
             }.collectLatest { target ->
@@ -237,16 +264,35 @@ private fun ChapterPages(
         }
     }
 
-    LaunchedEffect(scroll, pages.size) {
+    LaunchedEffect(scroll, pager, pages.size) {
         snapshotFlow {
-            if (scroll.isScrollInProgress) null else scroll.chapterReading(pages.lastIndex, pageWidth, lastImageHeight)
+            if (isMoving()) null else chapterReading()
         }.filterNotNull().collect { saveLatest(it) }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         saveCurrent()
     }
-    DisposableEffect(scroll, pages.size) {
+    DisposableEffect(scroll, pager, pages.size) {
         onDispose { saveCurrent() }
+    }
+
+    val pageContent: @Composable (Int, Boolean) -> Unit = { index, visible ->
+        ReaderImage(
+            page = pages[index],
+            index = index,
+            widthPixels = widthPixels,
+            visible = visible,
+            onLoaded = { ready -> if (ready) loaded[index] = true else loaded.remove(index) },
+            onTimeout = { weakNetwork = true },
+            placeholderRatio = if (index == startIndex) start.aspectRatio else 0.7f,
+            onImageHeight = if (scroll != null && index == pages.lastIndex) {
+                { height -> lastImageHeight = height }
+            } else null,
+            fitViewport = pager != null,
+        )
+    }
+    val navigation: @Composable () -> Unit = {
+        ReaderChapterNavigation(comic.summary.id, previous, next, downloadState, saveCurrent, onChapter, onDownloadNext)
     }
 
     Column(modifier) {
@@ -268,86 +314,100 @@ private fun ChapterPages(
             color = Color(0xFF9BDCBA),
             trackColor = Color(0xFF284036),
         )
-        LazyColumn(
-            state = scroll,
-            modifier = Modifier.fillMaxWidth().weight(1f).pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val up = waitForUpOrCancellation()
-                    if (up != null && down.position.x in (size.width * 0.22f)..(size.width * 0.78f) &&
-                        down.position.y in (size.height * 0.22f)..(size.height * 0.78f)
-                    ) {
-                        toggleImmersive()
-                    }
+        val pageModifier = Modifier.fillMaxWidth().weight(1f).pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                val up = waitForUpOrCancellation()
+                if (up != null && down.position.x in (size.width * 0.22f)..(size.width * 0.78f) &&
+                    down.position.y in (size.height * 0.22f)..(size.height * 0.78f)
+                ) {
+                    toggleImmersive()
                 }
-            },
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            itemsIndexed(pages, key = { index, _ -> index }, contentType = { _, _ -> "page" }) { index, page ->
-                val visible by remember(scroll, index) {
-                    derivedStateOf { scroll.layoutInfo.visibleItemsInfo.any { it.index == index } }
-                }
-                ReaderImage(
-                    page = page,
-                    index = index,
-                    widthPixels = widthPixels,
-                    visible = visible,
-                    onLoaded = { ready -> if (ready) loaded[index] = true else loaded.remove(index) },
-                    onTimeout = { weakNetwork = true },
-                    placeholderRatio = if (index == startIndex) start.aspectRatio else 0.7f,
-                    onImageHeight = if (index == pages.lastIndex) {
-                        { height -> lastImageHeight = height }
-                    } else {
-                        null
-                    },
-                )
             }
-            item(key = "chapter-navigation", contentType = "navigation") {
-                Surface(color = ReaderBackground, contentColor = ReaderInk) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val previousKey = previous?.let { OfflineKey(comic.summary.id, it.id) }
-                        val nextKey = next?.let { OfflineKey(comic.summary.id, it.id) }
-                        val previousReady = previousKey != null &&
-                            (downloadState == null || downloadState.saved.any { it.key == previousKey })
-                        val nextReady = nextKey != null &&
-                            (downloadState == null || downloadState.saved.any { it.key == nextKey })
-                        val task = downloadState?.tasks?.firstOrNull { it.key == nextKey }
-                        val nextAction = when {
-                            nextReady || next == null -> "下一章"
-                            task?.failureType == DownloadFailureType.Location -> "重新授权下载位置"
-                            task?.error != null -> "重试下载下一章"
-                            task?.paused == true -> "继续下载下一章"
-                            task?.waitingForSpace == true -> "检查空间并继续"
-                            task != null -> downloadState.waitReason(task)?.label
-                                ?: if (downloadState.active == task.key) "正在下载下一章" else "已加入下载队列"
-                            else -> "下载下一章"
+        }
+        if (scroll != null) {
+            BoxWithConstraints(pageModifier) {
+                // Leave room to align a short final page at the top after a seek or layout change.
+                val endRatio = if (startIndex == pages.lastIndex) start.aspectRatio else 0.7f
+                val endPageHeight = lastImageHeight.takeIf { it > 0 } ?: (widthPixels / endRatio).roundToInt()
+                val endPageDp = with(LocalDensity.current) { endPageHeight.toDp() }
+                val footerHeight = (maxHeight - endPageDp - 3.dp).coerceAtLeast(0.dp)
+                LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    itemsIndexed(pages, key = { index, _ -> index }, contentType = { _, _ -> "page" }) { index, _ ->
+                        val visible by remember(scroll, index) {
+                            derivedStateOf { scroll.layoutInfo.visibleItemsInfo.any { it.index == index } }
                         }
-                        val canDownloadNext = next != null && downloadState != null &&
-                            !downloadState.loading && !downloadState.cancelling && task?.runnable != true
-                        TextButton(onClick = {
-                            saveCurrent()
-                            previous?.let(onChapter)
-                        }, enabled = previousReady) {
-                            Text("上一章", color = if (previousReady) ReaderInk else Color(0xFF8C9A91))
-                        }
-                        TextButton(onClick = {
-                            next?.let { chapter ->
-                                if (nextReady) {
-                                    saveCurrent()
-                                    onChapter(chapter)
-                                } else {
-                                    onDownloadNext(chapter, task)
-                                }
-                            }
-                        }, enabled = nextReady || canDownloadNext) {
-                            Text(nextAction, color = if (nextReady || canDownloadNext) ReaderInk else Color(0xFF8C9A91))
-                        }
+                        pageContent(index, visible)
+                    }
+                    item(key = "chapter-navigation", contentType = "navigation") {
+                        Box(Modifier.heightIn(min = footerHeight)) { navigation() }
                     }
                 }
+            }
+        } else if (pager != null) {
+            HorizontalPager(state = pager, modifier = pageModifier, key = { it }) { index ->
+                val visible by remember(pager, index) {
+                    derivedStateOf { pager.layoutInfo.visiblePagesInfo.any { it.index == index } }
+                }
+                pageContent(index, visible)
+            }
+            if (!immersive || currentPage == pages.size) navigation()
+        }
+    }
+}
+
+@Composable
+private fun ReaderChapterNavigation(
+    comicId: String,
+    previous: Chapter?,
+    next: Chapter?,
+    downloadState: DownloadsState?,
+    saveCurrent: () -> Unit,
+    onChapter: (Chapter) -> Unit,
+    onDownloadNext: (Chapter, DownloadTask?) -> Unit,
+) {
+    Surface(color = ReaderBackground, contentColor = ReaderInk) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val previousKey = previous?.let { OfflineKey(comicId, it.id) }
+            val nextKey = next?.let { OfflineKey(comicId, it.id) }
+            val previousReady = previousKey != null &&
+                (downloadState == null || downloadState.saved.any { it.key == previousKey })
+            val nextReady = nextKey != null &&
+                (downloadState == null || downloadState.saved.any { it.key == nextKey })
+            val task = downloadState?.tasks?.firstOrNull { it.key == nextKey }
+            val nextAction = when {
+                nextReady || next == null -> "下一章"
+                task?.failureType == DownloadFailureType.Location -> "重新授权下载位置"
+                task?.error != null -> "重试下载下一章"
+                task?.paused == true -> "继续下载下一章"
+                task?.waitingForSpace == true -> "检查空间并继续"
+                task != null -> downloadState.waitReason(task)?.label
+                    ?: if (downloadState.active == task.key) "正在下载下一章" else "已加入下载队列"
+                else -> "下载下一章"
+            }
+            val canDownloadNext = next != null && downloadState != null &&
+                !downloadState.loading && !downloadState.cancelling && task?.runnable != true
+            TextButton(onClick = {
+                saveCurrent()
+                previous?.let(onChapter)
+            }, enabled = previousReady) {
+                Text("上一章", color = if (previousReady) ReaderInk else Color(0xFF8C9A91))
+            }
+            TextButton(onClick = {
+                next?.let { chapter ->
+                    if (nextReady) {
+                        saveCurrent()
+                        onChapter(chapter)
+                    } else {
+                        onDownloadNext(chapter, task)
+                    }
+                }
+            }, enabled = nextReady || canDownloadNext) {
+                Text(nextAction, color = if (nextReady || canDownloadNext) ReaderInk else Color(0xFF8C9A91))
             }
         }
     }
@@ -434,6 +494,7 @@ private fun ReaderImage(
     onLoaded: (Boolean) -> Unit,
     onTimeout: () -> Unit,
     onImageHeight: ((Int) -> Unit)?,
+    fitViewport: Boolean,
 ) {
     var aspectRatio by rememberSaveable { mutableFloatStateOf(placeholderRatio) }
     var bitmap by remember(page, widthPixels) { mutableStateOf<Bitmap?>(null) }
@@ -475,8 +536,9 @@ private fun ReaderImage(
         }
     }
 
+    val viewport = if (fitViewport) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(aspectRatio)
     Box(
-        Modifier.fillMaxWidth().aspectRatio(aspectRatio).background(PageBackground),
+        viewport.background(PageBackground),
         contentAlignment = Alignment.Center,
     ) {
         val image = bitmap

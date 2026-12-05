@@ -51,6 +51,7 @@ internal data class ComicReading(
     val lastChapterId: String? = null,
     val chapters: Map<String, ChapterReading> = emptyMap(),
     val lastChapterTitle: String = "",
+    val lastReadAt: Long = 0L,
 ) {
     fun bookmark(): ReadingBookmark? = lastChapterId?.let { ReadingBookmark(lastChapterTitle, chapters[it]) }
 

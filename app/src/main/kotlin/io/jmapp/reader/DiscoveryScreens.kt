@@ -57,7 +57,7 @@ internal fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Glyph(Symbol.Search)
-                    Text("搜索漫画或输入 JM 编号", modifier = Modifier.weight(1f))
+                    Text("搜索漫画、JM 编号或链接", modifier = Modifier.weight(1f))
                     Glyph(Symbol.Forward, Modifier.size(20.dp))
                 }
             }

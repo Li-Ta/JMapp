@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.view.KeyEvent
 import android.view.Window
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -147,11 +148,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleLaunch(intent)
     }
 
     private fun handleLaunch(intent: Intent) {
         when (intent.action) {
+            // https://developer.android.com/develop/ui/compose/sharing/receive
+            Intent.ACTION_SEND -> {
+                if (intent.type != "text/plain") return
+                val text = runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }.getOrNull()
+                val link = text?.let(::parseJmLink)
+                if (link != null) readerModel.openJmLink(link)
+                else Toast.makeText(this, "未识别到 JM 漫画链接", Toast.LENGTH_SHORT).show()
+            }
             OfflineDownloadService.OPEN_DOWNLOADS -> openDownloadRequests++
             FollowUpdates.OPEN_CHAPTER -> {
                 val address = intent.data ?: return
@@ -180,9 +190,9 @@ private fun JMApp(
     val appearance by model.appearance.collectAsStateWithLifecycle()
     val reader = destination as? Screen.Reader
     val readerComicId = reader?.comic?.summary?.id
-    val comicWidth = if (readerComicId == null) null else key(readerComicId) {
-        remember(model, readerComicId) { model.readerWidth(readerComicId) }
-            .collectAsStateWithLifecycle(initialValue = null).value
+    val readerPreferences = if (readerComicId == null) ReaderPreferences() else key(readerComicId) {
+        remember(model, readerComicId) { model.readerPreferences(readerComicId) }
+            .collectAsStateWithLifecycle(initialValue = ReaderPreferences()).value
     }
     var immersive by rememberSaveable(reader?.comic?.summary?.id) { mutableStateOf(false) }
     var showReaderSettings by rememberSaveable { mutableStateOf(false) }
@@ -300,7 +310,7 @@ private fun JMApp(
                             onClick = { showReaderSettings = true },
                             modifier = Modifier.semantics { contentDescription = "阅读设置" },
                         ) {
-                            Text("页宽")
+                            Text("阅读设置")
                         }
                     },
                 )
@@ -394,10 +404,14 @@ private fun JMApp(
             )
             Screen.Browse.Downloads -> {
                 val downloads by model.downloads.collectAsStateWithLifecycle()
+                val order by model.offlineOrder.collectAsStateWithLifecycle(OfflineLibraryOrder.Title)
                 val comicIds = remember(downloads.saved) { downloads.saved.map { it.key.comicId }.toSet() }
                 DownloadsScreen(
                     state = downloads,
                     reading = bookReadings(model, comicIds),
+                    recent = recent,
+                    order = order,
+                    onOrder = model::setOfflineOrder,
                     onFolder = model::showDownloadFolder,
                     onResume = model::resumeDownload,
                     onContinueDownload = model::continueDownload,
@@ -557,12 +571,17 @@ private fun JMApp(
                 val detail by model.detail.collectAsStateWithLifecycle()
                 val account by accountModel.state.collectAsStateWithLifecycle()
                 val reading by model.comicReading.collectAsStateWithLifecycle()
+                val saved = model.downloads.collectAsStateWithLifecycle().value.saved
+                val downloaded = remember(saved, screen.id) {
+                    saved.asSequence().filter { it.key.comicId == screen.id }.map { it.key.chapterId }.toSet()
+                }
                 DetailScreen(
                     state = detail,
                     reading = reading,
+                    downloaded = downloaded,
                     signedIn = account.account != null,
                     favoriteEnabled = account.account != null && !account.busy,
-                    onRetry = { model.showDetail(screen.id, screen.continueWhenReady, screen.openChapterId) },
+                    onRetry = { model.showDetail(screen.id, screen.continueWhenReady, screen.openChapterId, screen.resolveSharedChapter) },
                     onRead = { comic, chapter, position -> model.showReader(comic, chapter, position) },
                     onMark = model::markChapter,
                     onDownload = { downloadComic = it },
@@ -580,7 +599,8 @@ private fun JMApp(
                     ReaderScreen(
                         destination = screen,
                         state = pages,
-                        width = comicWidth ?: appearance.defaultReaderWidth,
+                        width = readerPreferences.width ?: appearance.defaultReaderWidth,
+                        mode = readerPreferences.mode,
                         canPrefetchChapter = canPrefetch,
                         saveMessage = saveMessage,
                         onRetry = { model.loadChapter(screen) },
@@ -651,8 +671,9 @@ private fun JMApp(
     if (showReaderSettings && readerComicId != null) {
         ReaderControlsDialog(
             appearance = appearance,
-            comicWidth = comicWidth,
+            preferences = readerPreferences,
             onWidth = { model.setReaderWidth(readerComicId, it) },
+            onMode = { model.setReaderMode(readerComicId, it) },
             onVolume = model::setVolumeKeyScroll,
             onKeepAwake = model::setKeepReaderAwake,
             onClose = { showReaderSettings = false },

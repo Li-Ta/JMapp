@@ -46,6 +46,7 @@ internal sealed interface Screen {
         val origin: Browse,
         val continueWhenReady: Boolean = false,
         val openChapterId: String? = null,
+        val resolveSharedChapter: Boolean = false,
     ) : Screen
 
     data class Reader(
@@ -104,6 +105,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     val downloads = offline.state
     val canPrefetchChapter = app.downloadNetwork.allowsPrefetch
     private val library = LibraryPreferences(application)
+    val offlineOrder = library.offlineOrder.distinctUntilChanged()
     private val history = ReadingHistory(application)
     private val _downloadMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val downloadMessages = _downloadMessages.asSharedFlow()
@@ -247,9 +249,11 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun selectCatalogLayout(layout: CatalogLayout) = updateAppearance { appearanceStore.selectCatalog(layout) }
-    fun readerWidth(comicId: String) = appearanceStore.readerWidth(comicId)
+    fun readerPreferences(comicId: String) = appearanceStore.readerPreferences(comicId)
     fun setReaderWidth(comicId: String, width: ReaderWidth?) =
         updateAppearance { appearanceStore.setReaderWidth(comicId, width) }
+    fun setReaderMode(comicId: String, mode: ReaderMode) =
+        updateAppearance { appearanceStore.setReaderMode(comicId, mode) }
     fun setVolumeKeyScroll(enabled: Boolean) = updateAppearance { appearanceStore.setVolumeKeyScroll(enabled) }
     fun setKeepReaderAwake(enabled: Boolean) = updateAppearance { appearanceStore.setKeepReaderAwake(enabled) }
     fun moveReaderByScreen(direction: Int) { _readerScroll.tryEmit(direction) }
@@ -396,6 +400,20 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     fun startSearch(term: SearchTerm) {
         val text = term.text.trim()
         if (text.isEmpty()) return
+        if (term.mode == SearchMode.Keyword) {
+            val link = parseJmLink(text)
+            if (link != null) {
+                searchJob?.cancel()
+                _search.value = SearchState(draft = "JM${link.id}")
+                openJmLink(link)
+                return
+            }
+            if (looksLikeWebLink(text)) {
+                searchJob?.cancel()
+                _search.value = SearchState(draft = text, submitted = text, error = "未识别到 JM 漫画链接")
+                return
+            }
+        }
         val normalized = term.copy(text = text)
         _search.value = SearchState(draft = text, submitted = text, mode = term.mode)
         updateSearchHistory { library.recordSearch(normalized) }
@@ -403,6 +421,16 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun clearSearchHistory() = updateSearchHistory(library::clearSearches)
+
+    fun setOfflineOrder(order: OfflineLibraryOrder) {
+        viewModelScope.launch {
+            try {
+                library.setOfflineOrder(order)
+            } catch (_: IOException) {
+                _downloadMessages.tryEmit("暂时无法保存离线库排序")
+            }
+        }
+    }
 
     private fun updateSearchHistory(write: suspend () -> Unit) {
         viewModelScope.launch {
@@ -428,6 +456,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun searchPage(term: SearchTerm, page: Int) {
+        if (term.mode == SearchMode.Keyword && looksLikeWebLink(term.text)) return
         searchJob?.cancel()
         _search.update { it.copy(loading = true, error = null) }
         searchJob = viewModelScope.launch {
@@ -447,7 +476,16 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun showDetail(id: String, continueWhenReady: Boolean = false, openChapterId: String? = null) {
+    fun openJmLink(link: JmLink) {
+        showDetail(link.id, openChapterId = link.id.takeIf { link.isChapter }, resolveSharedChapter = link.isChapter)
+    }
+
+    fun showDetail(
+        id: String,
+        continueWhenReady: Boolean = false,
+        openChapterId: String? = null,
+        resolveSharedChapter: Boolean = false,
+    ) {
         val origin = when (val current = _screen.value) {
             is Screen.Browse -> current
             is Screen.Detail -> current.origin
@@ -457,7 +495,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                 is Screen.Reader -> Screen.Browse.Main
             }
         }
-        loadDetail(Screen.Detail(id, origin, continueWhenReady, openChapterId))
+        loadDetail(Screen.Detail(id, origin, continueWhenReady, openChapterId, resolveSharedChapter))
     }
 
     private fun loadDetail(destination: Screen.Detail) {
@@ -467,15 +505,23 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         _screen.value = destination
         detailJob = viewModelScope.launch {
             request(
-                load = { detailWithDownloads(destination.id, destination.openChapterId != null) to readSavedComic(destination.id) },
-                success = { (comic, saved) ->
+                load = {
+                    val comicId = if (destination.resolveSharedChapter) {
+                        offline.state.value.saved.firstOrNull { it.chapter.id == destination.id }?.key?.comicId
+                            ?: source.albumIdForChapter(destination.id)
+                    } else destination.id
+                    val comic = detailWithDownloads(comicId, destination.openChapterId != null)
+                    Triple(destination.copy(id = comic.summary.id, resolveSharedChapter = false), comic, readSavedComic(comic.summary.id))
+                },
+                success = { (resolved, comic, saved) ->
                     _comicReading.update { open ->
-                        saved.copy(
+                        if (open.comicId != saved.comicId) saved else saved.copy(
                             lastChapterId = open.lastChapterId ?: saved.lastChapterId,
                             chapters = saved.chapters + open.chapters,
                             lastChapterTitle = open.lastChapterTitle.ifBlank { saved.lastChapterTitle },
                         )
                     }
+                    _screen.value = resolved
                     _detail.value = LoadState.Ready(comic)
                     val requested = when {
                         destination.openChapterId != null -> comic.chapters.firstOrNull { it.id == destination.openChapterId }
@@ -592,7 +638,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
             Screen.Browse.Downloads -> open != null
             is Screen.Browse -> false
         }
-        if (mark == previous && (!updateRecent || open?.lastChapterId == chapter.id) && _saveMessage.value == null) return
+        val alreadyLatest = open?.lastChapterId == chapter.id && recent.value.firstOrNull()?.comic?.id == comic.id
+        if (mark == previous && (!updateRecent || alreadyLatest) && _saveMessage.value == null) return
         if (open != null) {
             _comicReading.value = open.copy(
                 lastChapterId = if (updateRecent) chapter.id else open.lastChapterId ?: chapter.id,

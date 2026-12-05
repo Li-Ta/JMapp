@@ -19,6 +19,7 @@ import io.github.jukomu.jmcomic.api.model.SearchQuery
 import io.github.jukomu.jmcomic.core.JmComic
 import io.github.jukomu.jmcomic.core.client.impl.JmApiClient
 import io.github.jukomu.jmcomic.core.config.JmConfiguration
+import io.github.jukomu.jmcomic.core.constant.JmConstants
 import io.github.jukomu.jmcomic.core.net.OkHttpBuilder
 import okhttp3.CookieJar
 import okhttp3.Interceptor
@@ -31,6 +32,7 @@ import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -50,6 +52,10 @@ internal interface ComicSource {
 internal open class SourceException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 internal class JmComicSource(private val diskCache: ReaderDiskCache, private val account: AccountSource) : ComicSource {
+    private class ChapterRoute(val host: String? = null) {
+        val answered = mutableSetOf<String>()
+    }
+
     private val clientLock = Mutex()
     private var currentClient: JmApiClient? = null
     private var uncachedClient: JmApiClient? = null
@@ -57,6 +63,24 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
     private val imagePriority = ImageRequestPriority()
     private val imageLocks = Array(16) { Mutex() }
     private val chapterImages = ChapterImages()
+    // JmApiClient executes these calls synchronously on the caller's IO thread.
+    // https://square.github.io/okhttp/features/interceptors/
+    private val chapterRoute = ThreadLocal<ChapterRoute>()
+    private val chapterRouting = Interceptor { chain ->
+        val route = chapterRoute.get()
+        val request = chain.request()
+        val endpoint = request.url.pathSegments.singleOrNull()
+        if (route == null || endpoint !in chapterEndpoints) {
+            chain.proceed(request)
+        } else {
+            val routed = route.host?.let { host ->
+                request.newBuilder().url(request.url.newBuilder().host(host).build()).build()
+            } ?: request
+            chain.proceed(routed).also {
+                if (endpoint != JmConstants.API_CHAPTER_VIEW_TEMPLATE) route.answered.add(it.request.url.host)
+            }
+        }
+    }
     private val images = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
@@ -67,7 +91,7 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
     }
 
     private suspend fun uncachedClient(): JmApiClient = clientLock.withLock {
-        uncachedClient ?: newJmClient(cacheAlbums = false).also { uncachedClient = it }
+        uncachedClient ?: newJmClient(cacheAlbums = false, routing = chapterRouting).also { uncachedClient = it }
     }
 
     // https://jmcomic-api-java.readthedocs.io/zh-cn/latest/features/discovery/
@@ -148,6 +172,20 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
         }
     }
 
+    // https://jmcomic-api-java.readthedocs.io/zh-cn/latest/features/comic/
+    suspend fun albumIdForChapter(chapterId: String): String = withContext(Dispatchers.IO) {
+        val photo = try {
+            uncachedClient().getPhoto(chapterId)
+        } catch (error: Exception) {
+            if (!error.requiresLogin()) throw error
+            val member = account.readingClient() ?: throw SourceException("这一章需要登录 JM 账号", error)
+            member.getPhoto(chapterId)
+        }
+        photo.albumId()?.takeIf { id ->
+            id.length in 1..32 && id.all { it in '0'..'9' } && id.any { it != '0' }
+        } ?: chapterId
+    }
+
     suspend fun downloadPages(chapterId: String, onBytesRead: ((Long) -> Unit)? = null): List<DownloadPage> = withContext(Dispatchers.IO) {
         chapterManifest(chapterId).map { image ->
             val fetch: suspend () -> ByteArray = {
@@ -166,13 +204,13 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
 
     private suspend fun chapterManifest(chapterId: String): List<JmImage> {
         // The SDK also caches empty chapter responses. Each manifest lookup needs a fresh list.
-        val publicImages = try {
-            uncachedClient().readChapterImages(chapterId)
+        val guest = try {
+            publicChapter(uncachedClient(), chapterId)
         } catch (error: Exception) {
             if (!error.requiresLogin()) throw error
-            null
+            Result.failure(error)
         }
-        val pages = if (publicImages.isNullOrEmpty()) {
+        val pages = guest.getOrNull().orEmpty().ifEmpty {
             val member = account.readingClient()
             if (member != null) {
                 try {
@@ -182,13 +220,42 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
                     throw error
                 }
             } else {
-                publicImages ?: throw SourceException("这一章需要登录 JM 账号，请在个人中心登录后重试")
+                val error = guest.exceptionOrNull()
+                if (error is Exception && error.requiresLogin()) {
+                    throw SourceException("这一章需要登录 JM 账号，请在个人中心登录后重试", error)
+                }
+                if (error != null) throw error
+                emptyList()
             }
-        } else {
-            publicImages
         }
         if (pages.isEmpty()) throw SourceException("图源暂未返回这一章的图片，请重试")
         return pages.sortedBy { it.sortOrder() }.map { it.resolveAddress() }
+    }
+
+    private fun publicChapter(api: JmApiClient, chapterId: String): Result<List<JmImage>> {
+        val first = ChapterRoute()
+        val pages = readOnRoute(api, chapterId, first)
+        if (pages.isNotEmpty() || first.answered.isEmpty()) return Result.success(pages)
+        val alternate = runCatching { api.domainStates }.getOrDefault(emptyMap()).entries
+            .filter { (host, _) -> host !in first.answered }
+            .minWithOrNull(compareBy({ it.value }, { it.key }))?.key
+            ?: return Result.success(pages)
+        return try {
+            Result.success(readOnRoute(api, chapterId, ChapterRoute(alternate)))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    private fun readOnRoute(api: JmApiClient, chapterId: String, route: ChapterRoute): List<JmImage> {
+        chapterRoute.set(route)
+        try {
+            return api.readChapterImages(chapterId)
+        } finally {
+            chapterRoute.remove()
+        }
     }
 
     private suspend fun loadPage(image: JmImage, width: Int, visible: Boolean): Bitmap =
@@ -222,6 +289,10 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
         }
 
     fun clearImageMemory() = images.evictAll()
+
+    private companion object {
+        val chapterEndpoints = setOf(JmConstants.API_COMIC_READ, JmConstants.API_CHAPTER, JmConstants.API_CHAPTER_VIEW_TEMPLATE)
+    }
 }
 
 private fun JmApiClient.readChapterImages(chapterId: String): List<JmImage> {
@@ -233,7 +304,15 @@ private fun JmApiClient.readChapterImages(chapterId: String): List<JmImage> {
         if (!canUseChapter) throw error
         emptyList()
     }
-    return readImages.ifEmpty { getPhoto(chapterId).images().orEmpty() }
+    if (readImages.isNotEmpty()) return readImages
+    return try {
+        getPhoto(chapterId).images().orEmpty()
+    } catch (_: ResourceNotFoundException) {
+        emptyList()
+    } catch (error: ResponseException) {
+        if (error.errorCode != 404) throw error
+        emptyList()
+    }
 }
 
 private fun JmAlbum.orderedChapters(): List<Chapter> = photoMetas().orEmpty()
@@ -248,6 +327,7 @@ internal fun newJmClient(
     interceptor: Interceptor? = null,
     cacheAlbums: Boolean = true,
     cookieJar: CookieJar? = null,
+    routing: Interceptor? = null,
 ): JmApiClient {
     val options = JmConfiguration.Builder()
         .clientType(ClientType.API)
@@ -257,11 +337,13 @@ internal fun newJmClient(
     if (sessionHost != null) options.apiDomains(listOf(sessionHost))
     if (!cacheAlbums) options.cacheSize(0)
     val configuration = options.build()
-    val client = if (interceptor == null && cookieJar == null) {
+    val useDefaultHttp = interceptor == null && cookieJar == null && routing == null
+    val client = if (useDefaultHttp) {
         JmComic.newApiClientAsync(configuration).get(30, TimeUnit.SECONDS)
     } else {
         val context = OkHttpBuilder.build(configuration)
         val http = context.client.newBuilder().apply {
+            routing?.let { interceptors().add(0, it) }
             interceptor?.let(::addInterceptor)
             cookieJar?.let { cookieJar(it).followSslRedirects(false) }
         }.build()
@@ -270,7 +352,7 @@ internal fun newJmClient(
     try {
         // Discovery can replace the domain list during initialization.
         if (sessionHost != null) client.useDomain(sessionHost)
-        if (interceptor != null || cookieJar != null) client.initializeAsync().get(30, TimeUnit.SECONDS)
+        if (!useDefaultHttp) client.initializeAsync().get(30, TimeUnit.SECONDS)
         return client
     } catch (e: Exception) {
         client.close()

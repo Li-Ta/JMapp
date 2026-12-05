@@ -175,6 +175,9 @@ internal fun DownloadChapterDialog(
 internal fun DownloadsScreen(
     state: DownloadsState,
     reading: Map<String, ComicReading>,
+    recent: List<ReadingProgress>,
+    order: OfflineLibraryOrder,
+    onOrder: (OfflineLibraryOrder) -> Unit,
     onFolder: (ComicSummary) -> Unit,
     onResume: (ComicSummary) -> Unit,
     onContinueDownload: (DownloadTask) -> Unit,
@@ -206,7 +209,18 @@ internal fun DownloadsScreen(
     var expandedComic by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedComicGroup by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
-    val folders = remember(state.saved) { state.saved.groupByComic() }
+    val books = remember(state.saved) { state.saved.groupByComic() }
+    val folders = remember(books, recent, reading, order) {
+        when (order) {
+            OfflineLibraryOrder.Title -> books
+            OfflineLibraryOrder.Downloaded -> books.sortedByDescending { book -> book.chapters.maxOf { it.savedAt } }
+            OfflineLibraryOrder.Read -> {
+                val ranks = recent.mapIndexed { index, item -> item.comic.id to index }.toMap()
+                books.sortedWith(compareBy<OfflineComic> { ranks[it.comic.summary.id] ?: Int.MAX_VALUE }
+                    .thenByDescending { reading[it.comic.summary.id]?.lastReadAt ?: 0L })
+            }
+        }
+    }
     val copiesByComic = remember(state.copies) { state.copies.groupBy { it.key.comicId } }
     val size = remember(state.copies, context) { Formatter.formatFileSize(context, state.copies.sumOf { it.storageBytes }) }
     val grouped = remember(state.tasks) { state.tasks.groupBy { it.key.comicId } }
@@ -381,7 +395,16 @@ internal fun DownloadsScreen(
             if (folders.isEmpty() && state.tasks.isEmpty()) {
                 item { StatusPanel("可以在漫画详情里选择要下载的章节") }
             }
-            items(folders, key = { "folder-${it.comic.summary.id}" }) { folder ->
+            if (folders.isNotEmpty()) {
+                item(key = "offline-library-order", contentType = "library-order") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (choice in OfflineLibraryOrder.entries) {
+                            FilterChip(selected = choice == order, onClick = { onOrder(choice) }, label = { Text(choice.title) })
+                        }
+                    }
+                }
+            }
+            items(folders, key = { "folder-${it.comic.summary.id}" }, contentType = { "offline-comic" }) { folder ->
                 val comic = folder.comic.summary
                 val book = reading[comic.id] ?: ComicReading(comic.id)
                 val copies = copiesByComic[comic.id].orEmpty()
@@ -749,6 +772,9 @@ private fun DownloadFolderCard(
                     style = MaterialTheme.typography.titleMedium)
                 val size = Formatter.formatFileSize(LocalContext.current, copies.sumOf { it.storageBytes })
                 Text("JM${folder.comic.summary.id} · ${folder.chapters.size} 章 · $size",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val unread = folder.unreadCount(reading)
+                Text(if (unread > 0) "还有 $unread 章离线未读" else "下载的章节已读完",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 readingLabel(reading)?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2) }
             }

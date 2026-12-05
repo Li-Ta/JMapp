@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -26,6 +27,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -106,7 +108,7 @@ internal fun SearchScreen(
                     OutlinedTextField(
                         value = state.draft,
                         onValueChange = onChange,
-                        placeholder = { Text("关键词或 JM 编号", maxLines = 1) },
+                        placeholder = { Text("关键词、JM 编号或链接", maxLines = 1) },
                         leadingIcon = { Glyph(Symbol.Search) },
                         trailingIcon = if (state.draft.isBlank()) null else {
                             {
@@ -122,7 +124,7 @@ internal fun SearchScreen(
                         keyboardActions = KeyboardActions(onSearch = { submit() }),
                         singleLine = true,
                         shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.weight(1f).semantics { contentDescription = "关键词或 JM 编号" },
+                        modifier = Modifier.weight(1f).semantics { contentDescription = "关键词、JM 编号或链接" },
                     )
                     Button(
                         onClick = submit,
@@ -194,7 +196,10 @@ internal fun SearchScreen(
             if (state.loading) {
                 item { LoadingPanel("正在搜索") }
             } else if (state.error != null) {
-                item { StatusPanel(state.error, "重试", onRetry) }
+                item {
+                    val rejectedLink = state.mode == SearchMode.Keyword && state.submitted?.let(::looksLikeWebLink) == true
+                    StatusPanel(state.error, "重试".takeUnless { rejectedLink }, onRetry)
+                }
             } else if (state.submitted != null && state.entries.isEmpty()) {
                 item { StatusPanel("没有找到漫画，换个关键词试试") }
             } else if (state.nextPage != null) {
@@ -235,6 +240,7 @@ internal fun ContinueScreen(
 internal fun DetailScreen(
     state: LoadState<ComicDetail>,
     reading: ComicReading,
+    downloaded: Set<String>,
     signedIn: Boolean,
     favoriteEnabled: Boolean,
     onRetry: () -> Unit,
@@ -258,13 +264,30 @@ internal fun DetailScreen(
                 val chapterGroups = remember(comic.chapters) { comic.chapters.chunked(CHAPTERS_PER_GROUP) }
                 var chosenGroup by rememberSaveable(comic.summary.id) { mutableStateOf<Int?>(null) }
                 var chapterToMark by remember(comic.summary.id) { mutableStateOf<Chapter?>(null) }
-                val expandedGroup = chosenGroup ?: (resumeIndex.coerceAtLeast(0) / CHAPTERS_PER_GROUP)
+                var filter by rememberSaveable(comic.summary.id) { mutableStateOf(ChapterFilter.All) }
+                val visibleGroups = remember(chapterGroups, filter, downloaded, reading.chapters) {
+                    chapterGroups.map { chapters ->
+                        when (filter) {
+                            ChapterFilter.All -> chapters
+                            ChapterFilter.Unread -> chapters.filter { reading.chapters[it.id]?.finished != true }
+                            ChapterFilter.Downloaded -> chapters.filter { it.id in downloaded }
+                        }
+                    }
+                }
+                val requestedGroup = chosenGroup ?: (resumeIndex.coerceAtLeast(0) / CHAPTERS_PER_GROUP)
+                val expandedGroup = if (requestedGroup == -1 || visibleGroups.getOrNull(requestedGroup)?.isNotEmpty() == true) {
+                    requestedGroup
+                } else visibleGroups.indexOfFirst { it.isNotEmpty() }
+                val scroll = rememberLazyListState()
+                val hasTags = comic.tags.isNotEmpty()
+                val hasDescription = comic.description.isNotBlank()
                 LazyColumn(
+                    state = scroll,
                     contentPadding = PaddingValues(18.dp, 22.dp, 18.dp, 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item {
+                    item(key = "comic-heading", contentType = "heading") {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -280,8 +303,8 @@ internal fun DetailScreen(
                             }
                         }
                     }
-                    if (comic.tags.isNotEmpty()) {
-                        item {
+                    if (hasTags) {
+                        item(key = "comic-tags", contentType = "tags") {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 comic.tags.distinct().forEach { tag ->
                                     AssistChip(
@@ -292,10 +315,10 @@ internal fun DetailScreen(
                             }
                         }
                     }
-                    if (comic.description.isNotBlank()) {
-                        item { Description(comic.description) }
+                    if (hasDescription) {
+                        item(key = "comic-description", contentType = "description") { Description(comic.description) }
                     }
-                    item {
+                    item(key = "comic-actions", contentType = "actions") {
                         if (comic.needsPurchase) {
                             StatusPanel("此作品需要在原服务购买后阅读")
                         }
@@ -334,25 +357,51 @@ internal fun DetailScreen(
                             )
                         }
                     }
-                    item {
-                        Text("章节目录 · ${comic.chapters.size} 章", style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 9.dp))
+                    item(key = "chapter-directory", contentType = "directory") {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("章节目录 · ${comic.chapters.size} 章", style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            if (chapterGroups.isNotEmpty()) TextButton(onClick = {
+                                filter = ChapterFilter.All
+                                chosenGroup = chapterGroups.lastIndex
+                                val overviewItems = 3 + (if (hasTags) 1 else 0) + (if (hasDescription) 1 else 0)
+                                val groupHeaders = if (chapterGroups.size > 1) chapterGroups.size else 0
+                                // https://developer.android.com/reference/kotlin/androidx/compose/foundation/lazy/LazyListState#requestScrollToItem(kotlin.Int,kotlin.Int)
+                                scroll.requestScrollToItem(overviewItems + groupHeaders + chapterGroups.last().lastIndex)
+                            }) { Text("跳到最新章") }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (entry in ChapterFilter.entries) {
+                                FilterChip(selected = filter == entry, onClick = { filter = entry }, label = { Text(entry.title) })
+                            }
+                        }
                     }
-                    chapterGroups.forEachIndexed { groupIndex, chapters ->
+                    if (visibleGroups.all { it.isEmpty() }) {
+                        item(key = "chapter-empty", contentType = "status") {
+                            StatusPanel(when (filter) {
+                                ChapterFilter.Unread -> "暂无未读章节"
+                                ChapterFilter.Downloaded -> "暂无已下载章节"
+                                ChapterFilter.All -> "暂无章节"
+                            })
+                        }
+                    }
+                    visibleGroups.forEachIndexed { groupIndex, chapters ->
+                        if (chapters.isEmpty()) return@forEachIndexed
                         val expanded = chapterGroups.size == 1 || expandedGroup == groupIndex
                         if (chapterGroups.size > 1) {
                             val start = groupIndex * CHAPTERS_PER_GROUP + 1
-                            val end = start + chapters.lastIndex
-                            item(key = "chapter-group-$start") {
+                            val end = start + chapterGroups[groupIndex].lastIndex
+                            item(key = "chapter-group-$start", contentType = "chapter-group") {
                                 ChapterGroupHeader(start, end, expanded) {
                                     chosenGroup = if (expanded) -1 else groupIndex
                                 }
                             }
                         }
                         if (expanded) {
-                            items(chapters, key = Chapter::id) { chapter ->
+                            items(chapters, key = Chapter::id, contentType = { "chapter" }) { chapter ->
                                 ChapterRow(
                                     chapter, reading.chapters[chapter.id], enabled = !comic.needsPurchase,
+                                    downloaded = chapter.id in downloaded,
                                     onLongPress = { chapterToMark = chapter },
                                 ) {
                                     onRead(comic, chapter, null)
@@ -397,6 +446,10 @@ internal fun DetailScreen(
     }
 }
 
+private enum class ChapterFilter(val title: String) {
+    All("全部"), Unread("只看未读"), Downloaded("只看已下载"),
+}
+
 internal const val CHAPTERS_PER_GROUP = 10
 
 @Composable
@@ -426,6 +479,7 @@ internal fun ChapterRow(
     reading: ChapterReading?,
     enabled: Boolean = true,
     current: Boolean = false,
+    downloaded: Boolean = false,
     onLongPress: (() -> Unit)? = null,
     onOpen: () -> Unit,
 ) {
@@ -464,6 +518,7 @@ internal fun ChapterRow(
                 }
             }
             if (current) Text("当前章", style = MaterialTheme.typography.labelMedium)
+            if (downloaded) Text("已下载", style = MaterialTheme.typography.labelMedium)
             Glyph(Symbol.Forward, color = ink)
         }
     }

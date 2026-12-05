@@ -75,6 +75,7 @@ internal class ReadingHistory(context: Context) {
                 lastChapterId = if (updateRecent) chapterId else book.lastChapterId ?: chapterId,
                 chapters = book.chapters + (chapterId to reading),
                 lastChapterTitle = if (updateRecent || book.lastChapterId == null) progress.chapter.title else book.lastChapterTitle,
+                lastReadAt = if (updateRecent) System.currentTimeMillis() else book.lastReadAt,
             ).toJson().toString()
 
             if (!updateRecent) return@edit
@@ -117,7 +118,7 @@ internal class ReadingHistory(context: Context) {
         val last = entry?.optString("lastChapterId")?.takeIf(String::isNotBlank) ?: legacy?.chapter?.id
         val title = entry?.optString("lastChapterTitle").orEmpty()
             .ifBlank { legacy?.chapter?.takeIf { it.id == last }?.title.orEmpty() }
-        return ComicReading(comicId, last, chapters, title)
+        return ComicReading(comicId, last, chapters, title, entry?.optLong("lastReadAt") ?: 0L)
     }
 
     private fun load(raw: String?): List<ReadingProgress> {
@@ -164,6 +165,7 @@ internal class ReadingHistory(context: Context) {
     private fun ComicReading.toJson() = JSONObject().apply {
         put("lastChapterId", lastChapterId.orEmpty())
         put("lastChapterTitle", lastChapterTitle)
+        put("lastReadAt", lastReadAt)
         put("chapters", JSONObject().apply {
             chapters.forEach { (id, mark) ->
                 put(id, JSONObject().apply { putReading(mark.position, mark.finished) })

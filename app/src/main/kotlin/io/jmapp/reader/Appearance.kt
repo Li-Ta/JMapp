@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +47,15 @@ internal enum class ReaderWidth(val title: String, val fraction: Float, val maxD
     Wide("较宽", 0.94f, 660),
     Full("全宽", 1f, 720),
 }
+
+internal enum class ReaderMode(val title: String) {
+    Vertical("竖向滚动"), Horizontal("横向单页"),
+}
+
+internal data class ReaderPreferences(
+    val width: ReaderWidth? = null,
+    val mode: ReaderMode = ReaderMode.Vertical,
+)
 
 internal data class Appearance(
     val catalog: CatalogLayout = CatalogLayout.Compact,
@@ -79,9 +90,11 @@ internal class AppearanceStore(context: Context) {
         preferences.edit { it[catalogLayoutKey] = layout.name }
     }
 
-    fun readerWidth(comicId: String) = data.map { values ->
-        val name = values[readerWidthKey(comicId)]
-        ReaderWidth.entries.firstOrNull { it.name == name }
+    fun readerPreferences(comicId: String) = data.map { values ->
+        ReaderPreferences(
+            width = ReaderWidth.entries.firstOrNull { it.name == values[readerWidthKey(comicId)] },
+            mode = ReaderMode.entries.firstOrNull { it.name == values[readerModeKey(comicId)] } ?: ReaderMode.Vertical,
+        )
     }
 
     suspend fun setReaderWidth(comicId: String, width: ReaderWidth?) {
@@ -89,6 +102,10 @@ internal class AppearanceStore(context: Context) {
         preferences.edit {
             if (width == null) it.remove(key) else it[key] = width.name
         }
+    }
+
+    suspend fun setReaderMode(comicId: String, mode: ReaderMode) {
+        preferences.edit { it[readerModeKey(comicId)] = mode.name }
     }
 
     suspend fun setVolumeKeyScroll(enabled: Boolean) {
@@ -100,13 +117,15 @@ internal class AppearanceStore(context: Context) {
     }
 
     private fun readerWidthKey(comicId: String) = stringPreferencesKey("reader_width_$comicId")
+    private fun readerModeKey(comicId: String) = stringPreferencesKey("reader_mode_$comicId")
 }
 
 @Composable
 internal fun ReaderControlsDialog(
     appearance: Appearance,
-    comicWidth: ReaderWidth?,
+    preferences: ReaderPreferences,
     onWidth: (ReaderWidth?) -> Unit,
+    onMode: (ReaderMode) -> Unit,
     onVolume: (Boolean) -> Unit,
     onKeepAwake: (Boolean) -> Unit,
     onClose: () -> Unit,
@@ -115,17 +134,23 @@ internal fun ReaderControlsDialog(
         onDismissRequest = onClose,
         title = { Text("阅读设置") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("当前漫画的阅读模式", style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (mode in ReaderMode.entries) {
+                        FilterChip(selected = preferences.mode == mode, onClick = { onMode(mode) }, label = { Text(mode.title) })
+                    }
+                }
                 Text("当前漫画的页宽", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
-                        selected = comicWidth == null,
+                        selected = preferences.width == null,
                         onClick = { onWidth(null) },
                         label = { Text("默认 · ${appearance.defaultReaderWidth.title}") },
                     )
                     for (width in ReaderWidth.entries) {
                         FilterChip(
-                            selected = comicWidth == width,
+                            selected = preferences.width == width,
                             onClick = { onWidth(width) },
                             label = { Text(width.title) },
                         )
