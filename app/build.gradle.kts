@@ -14,8 +14,8 @@ android {
         applicationId = "io.jmapp.reader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.19.1"
+        versionCode = 27
+        versionName = "0.19.2"
     }
 
     buildTypes {
