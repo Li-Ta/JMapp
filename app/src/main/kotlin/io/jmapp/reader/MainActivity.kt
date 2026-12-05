@@ -179,6 +179,11 @@ private fun JMApp(
     val recent by model.recent.collectAsStateWithLifecycle()
     val appearance by model.appearance.collectAsStateWithLifecycle()
     val reader = destination as? Screen.Reader
+    val readerComicId = reader?.comic?.summary?.id
+    val comicWidth = if (readerComicId == null) null else key(readerComicId) {
+        remember(model, readerComicId) { model.readerWidth(readerComicId) }
+            .collectAsStateWithLifecycle(initialValue = null).value
+    }
     var immersive by rememberSaveable(reader?.comic?.summary?.id) { mutableStateOf(false) }
     var showReaderSettings by rememberSaveable { mutableStateOf(false) }
     val favoriteEditor by accountModel.favoriteEditor.collectAsStateWithLifecycle()
@@ -291,14 +296,11 @@ private fun JMApp(
                     onBack = model::goBack,
                     action = {
                         TextButton(onClick = { showChapters = true }) { Text("章节") }
-                        TextButton(onClick = model::toggleReaderWidth) {
-                            Text(if (appearance.narrowReader) "全宽" else "窄版")
-                        }
-                        IconButton(
+                        TextButton(
                             onClick = { showReaderSettings = true },
                             modifier = Modifier.semantics { contentDescription = "阅读设置" },
                         ) {
-                            Glyph(Symbol.More)
+                            Text("页宽")
                         }
                     },
                 )
@@ -455,14 +457,21 @@ private fun JMApp(
                 val downloads by model.downloads.collectAsStateWithLifecycle()
                 val followed by model.followedComics.collectAsStateWithLifecycle(emptyList())
                 val accountId = account.account?.id
+                var needsFavoriteRefresh by remember(accountId) { mutableStateOf(true) }
+                LaunchedEffect(accountId, account.busy, favorites.attempted, favoriteUpdatesOnly, needsFavoriteRefresh) {
+                    val firstLoad = !favorites.attempted
+                    if (accountId != null && !account.busy && (firstLoad || favoriteUpdatesOnly && needsFavoriteRefresh)) {
+                        if (accountModel.refreshFavorites(refreshFolders = firstLoad)) needsFavoriteRefresh = false
+                    }
+                }
                 val favoriteScope = accountId?.let { FavoriteUpdateScope(it, favorites.folderId, favorites.updateRevision) }
                 val comicIds = remember(favorites.comics) { favorites.comics.map(ComicSummary::id).toSet() }
                 val books = bookReadings(model, comicIds)
                 val bookmarks = remember(books) { books.mapNotNull { (id, book) -> book.bookmark()?.let { id to it } }.toMap() }
-                val checked = tracking.takeIf { it.updateScope == favoriteScope }
-                val canCheck = favoriteScope != null && !account.busy && favorites.readyForUpdateCheck
+                val checked = tracking.takeIf { it.updateScope == favoriteScope && !needsFavoriteRefresh }
+                val canCheck = favoriteScope != null && !account.busy && !needsFavoriteRefresh && favorites.readyForUpdateCheck
                 val checkedCount = comicIds.count { checked?.isChecked(it) == true }
-                val updating = favoriteUpdatesOnly && (checkedCount < comicIds.size || checked?.checking == true)
+                val updating = favoriteUpdatesOnly && (needsFavoriteRefresh || checkedCount < comicIds.size || checked?.checking == true)
                 val updates = remember(checked, books, comicIds) {
                     comicIds.mapNotNull { id -> checked?.catalogs?.get(id)?.updatesSince(books[id])?.let { id to it } }.toMap()
                 }
@@ -474,7 +483,7 @@ private fun JMApp(
                     if (!favoriteUpdatesOnly || downloads.loading) emptyMap()
                     else updates.mapNotNull { (id, update) ->
                         val pending = update.chapters.filterNot { OfflineKey(id, it.id) in occupied }
-                        if (update.comic.needsPurchase || pending.isEmpty()) null else id to update.copy(chapters = pending)
+                        if (update.cached || update.comic.needsPurchase || pending.isEmpty()) null else id to update.copy(chapters = pending)
                     }.toMap()
                 }
                 DisposableEffect(accountModel) { onDispose { accountModel.pauseFavoriteUpdates() } }
@@ -491,6 +500,9 @@ private fun JMApp(
                     layout = appearance.catalog,
                     onLogin = model::goBack,
                     onRefresh = { accountModel.refreshFavorites() },
+                    onRetryUpdates = {
+                        if (canCheck) accountModel.checkFavoriteUpdates(favoriteScope, retryFailures = true)
+                    },
                     onFolder = accountModel::selectFavoriteFolder,
                     onOrder = accountModel::selectFavoriteOrder,
                     onCreate = accountModel::createFavoriteFolder,
@@ -510,6 +522,7 @@ private fun JMApp(
                             favoriteUpdatesOnly = false
                             accountModel.pauseFavoriteUpdates()
                         } else if (accountModel.refreshFavorites(refreshFolders = false)) {
+                            needsFavoriteRefresh = false
                             favoriteUpdatesOnly = true
                         }
                     },
@@ -562,15 +575,18 @@ private fun JMApp(
                 val pages by model.pages.collectAsStateWithLifecycle()
                 val saveMessage by model.saveMessage.collectAsStateWithLifecycle()
                 val downloads = if (screen.offlineOnly) model.downloads.collectAsStateWithLifecycle().value else null
+                val canPrefetch = !screen.offlineOnly && model.canPrefetchChapter.collectAsStateWithLifecycle().value
                 key(screen.chapter.id) {
                     ReaderScreen(
                         destination = screen,
                         state = pages,
-                        narrow = appearance.narrowReader,
+                        width = comicWidth ?: appearance.defaultReaderWidth,
+                        canPrefetchChapter = canPrefetch,
                         saveMessage = saveMessage,
                         onRetry = { model.loadChapter(screen) },
                         onPosition = { model.savePosition(screen.comic.summary, screen.chapter, it) },
                         onChapter = { model.showReader(screen.comic, it) },
+                        onPrefetchNext = { chapter, width -> model.prefetchNextChapter(screen, chapter, width) },
                         onDownloadNext = { chapter, task ->
                             if (task == null) submitDownloads(listOf(ChapterDownloadRequest(screen.comic, setOf(chapter.id))))
                             else if (task.failureType == DownloadFailureType.Location && task.location.tree != null) {
@@ -632,8 +648,15 @@ private fun JMApp(
         LaunchedEffect(Unit) { model.refreshReaderCache() }
         ReaderCacheDialog(cache, model::setReaderCacheLimit, model::clearReaderCache) { showCache = false }
     }
-    if (showReaderSettings && reader != null) {
-        ReaderControlsDialog(appearance, model::setVolumeKeyScroll, model::setKeepReaderAwake) { showReaderSettings = false }
+    if (showReaderSettings && readerComicId != null) {
+        ReaderControlsDialog(
+            appearance = appearance,
+            comicWidth = comicWidth,
+            onWidth = { model.setReaderWidth(readerComicId, it) },
+            onVolume = model::setVolumeKeyScroll,
+            onKeepAwake = model::setKeepReaderAwake,
+            onClose = { showReaderSettings = false },
+        )
     }
     val update = updateState.prompt
     val updateIdle = updateDownload == AppUpdateDownloadState.Idle || updateDownload is AppUpdateDownloadState.Failed

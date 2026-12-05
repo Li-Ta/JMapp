@@ -28,18 +28,23 @@ internal class DownloadConnectionChanged : IOException()
 
 internal class DownloadNetwork(context: Context) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
-    private val _connection = MutableStateFlow(connectionFor(connectivity.getNetworkCapabilities(connectivity.activeNetwork)))
+    private val initial = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+    private val _connection = MutableStateFlow(connectionFor(initial))
     val connection = _connection.asStateFlow()
+    private val _allowsPrefetch = MutableStateFlow(allowsPrefetch(initial))
+    val allowsPrefetch = _allowsPrefetch.asStateFlow()
 
     init {
         // https://developer.android.com/develop/connectivity/network-ops/reading-network-state
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onLost(network: Network) {
                 _connection.value = DownloadConnection.Unavailable
+                _allowsPrefetch.value = false
             }
 
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                 _connection.value = connectionFor(capabilities)
+                _allowsPrefetch.value = allowsPrefetch(capabilities)
             }
         })
     }
@@ -66,6 +71,12 @@ internal class DownloadNetwork(context: Context) {
         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> DownloadConnection.Wifi
         else -> DownloadConnection.Other
     }
+
+    // https://developer.android.com/reference/android/net/NetworkCapabilities#NET_CAPABILITY_NOT_METERED
+    private fun allowsPrefetch(capabilities: NetworkCapabilities?): Boolean =
+        capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
 
     private fun Exception.canRetryDownload(): Boolean = isPageTimeout() ||
         generateSequence<Throwable>(this) { it.cause }.take(8).any {

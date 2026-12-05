@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun HomeScreen(
-    recommendations: LoadState<List<ComicSummary>>,
+    recommendations: RecommendationsState,
     layout: CatalogLayout,
     latest: ReadingProgress?,
     onSearch: () -> Unit,
@@ -44,7 +44,7 @@ internal fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     ComicGrid(layout, modifier) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item(key = "home-search", contentType = "search", span = { GridItemSpan(maxLineSpan) }) {
             Surface(
                 onClick = onSearch,
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -63,37 +63,42 @@ internal fun HomeScreen(
             }
         }
         if (latest != null) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "home-resume", contentType = "resume", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("上次阅读", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     ResumeCard(latest) { onContinue(latest) }
                 }
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item(key = "home-recommendations", contentType = "heading", span = { GridItemSpan(maxLineSpan) }) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("推荐漫画", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                if (recommendations is LoadState.Ready) {
-                    TextButton(onClick = onRefresh) { Text("换一批") }
+                if (recommendations.comics.isNotEmpty()) {
+                    TextButton(onClick = onRefresh, enabled = !recommendations.refreshing) {
+                        Text(if (recommendations.refreshing) "刷新中" else "换一批")
+                    }
                 }
             }
         }
-        when (recommendations) {
-            LoadState.Loading -> item(span = { GridItemSpan(maxLineSpan) }) { LoadingPanel("正在加载推荐") }
-            is LoadState.Failed -> item(span = { GridItemSpan(maxLineSpan) }) {
-                StatusPanel(recommendations.message, "重试", onRefresh)
-            }
-            is LoadState.Ready -> {
-                if (recommendations.data.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { StatusPanel("暂无推荐", "刷新", onRefresh) }
+        val error = recommendations.error
+        if (error != null || recommendations.comics.isEmpty()) {
+            item(key = "home-recommendations-status", contentType = "status", span = { GridItemSpan(maxLineSpan) }) {
+                when {
+                    recommendations.refreshing -> LoadingPanel("正在加载推荐")
+                    error != null -> StatusPanel(
+                        if (recommendations.comics.isEmpty()) error else "刷新失败 · 显示上次推荐",
+                        "重试",
+                        onRefresh,
+                    )
+                    else -> StatusPanel("暂无推荐", "刷新", onRefresh)
                 }
-                comicEntries(recommendations.data, layout, onComic)
             }
         }
+        comicEntries(recommendations.comics, layout, onComic)
     }
 }
 
@@ -172,7 +177,7 @@ internal fun LazyGridScope.comicEntries(
     manageEnabled: Boolean = true,
     favoriteActions: ((ComicSummary) -> FavoriteCardActions)? = null,
 ) {
-    items(comics, key = ComicSummary::id) { comic ->
+    items(comics, key = ComicSummary::id, contentType = { layout }) { comic ->
         val manage = onManage?.let { callback -> { callback(comic) } }
         val favorite = favoriteActions?.invoke(comic)
         if (layout == CatalogLayout.List) ComicCard(comic, manage, manageEnabled, favorite) { onOpen(comic.id) }

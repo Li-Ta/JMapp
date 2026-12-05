@@ -3,6 +3,7 @@ package io.jmapp.reader
 
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +13,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -73,6 +76,12 @@ internal data class ReaderCacheInfo(
     val message: String? = null,
 )
 
+internal data class RecommendationsState(
+    val comics: List<ComicSummary> = emptyList(),
+    val refreshing: Boolean = true,
+    val error: String? = null,
+)
+
 internal data class CategoryState(
     val selected: ComicCategory? = null,
     val entries: List<ComicSummary> = emptyList(),
@@ -82,11 +91,18 @@ internal data class CategoryState(
 )
 
 internal class ReaderViewModel(application: Application) : AndroidViewModel(application) {
+    private data class PrefetchedChapter(
+        val key: OfflineKey,
+        val pages: List<MangaPage>,
+        val expiresAt: Long,
+    )
+
     private val app = application as JMappApplication
     private val diskCache = app.diskCache
     private val source = app.source
     private val offline = app.offline
     val downloads = offline.state
+    val canPrefetchChapter = app.downloadNetwork.allowsPrefetch
     private val library = LibraryPreferences(application)
     private val history = ReadingHistory(application)
     private val _downloadMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -108,7 +124,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     private val _screen = MutableStateFlow<Screen>(Screen.Browse.Main)
     val screen = _screen.asStateFlow()
 
-    private val _recommendations = MutableStateFlow<LoadState<List<ComicSummary>>>(LoadState.Loading)
+    private val _recommendations = MutableStateFlow(RecommendationsState())
     val recommendations = _recommendations.asStateFlow()
     private val _categories = MutableStateFlow<LoadState<List<ComicCategory>>?>(null)
     val categories = _categories.asStateFlow()
@@ -128,6 +144,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var chapterJob: Job? = null
+    private var prefetchedChapter: PrefetchedChapter? = null
     private val readingOperations = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     init {
@@ -230,7 +247,9 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun selectCatalogLayout(layout: CatalogLayout) = updateAppearance { appearanceStore.selectCatalog(layout) }
-    fun toggleReaderWidth() = updateAppearance { appearanceStore.toggleReaderWidth() }
+    fun readerWidth(comicId: String) = appearanceStore.readerWidth(comicId)
+    fun setReaderWidth(comicId: String, width: ReaderWidth?) =
+        updateAppearance { appearanceStore.setReaderWidth(comicId, width) }
     fun setVolumeKeyScroll(enabled: Boolean) = updateAppearance { appearanceStore.setVolumeKeyScroll(enabled) }
     fun setKeepReaderAwake(enabled: Boolean) = updateAppearance { appearanceStore.setKeepReaderAwake(enabled) }
     fun moveReaderByScreen(direction: Int) { _readerScroll.tryEmit(direction) }
@@ -277,12 +296,31 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshHome() {
         if (homeJob?.isActive == true) return
-        _recommendations.value = LoadState.Loading
+        _recommendations.update { it.copy(refreshing = true, error = null) }
         homeJob = viewModelScope.launch {
+            if (_recommendations.value.comics.isEmpty()) {
+                val cached = library.savedRecommendations()
+                _recommendations.update { it.copy(comics = cached) }
+            }
             request(
-                load = source::recommendations,
-                success = { _recommendations.value = LoadState.Ready(it) },
-                failure = { _recommendations.value = LoadState.Failed(it) },
+                load = {
+                    val latest = source.recommendations()
+                    if (latest.isNotEmpty()) {
+                        try {
+                            library.saveRecommendations(latest)
+                        } catch (_: IOException) {
+                            Log.w("JMapp", "Home recommendations could not be saved")
+                        }
+                    }
+                    latest
+                },
+                success = { latest ->
+                    _recommendations.update { current ->
+                        if (latest.isEmpty()) current.copy(refreshing = false, error = "暂无新推荐")
+                        else RecommendationsState(comics = latest, refreshing = false)
+                    }
+                },
+                failure = { message -> _recommendations.update { it.copy(refreshing = false, error = message) } },
             )
         }
     }
@@ -512,19 +550,34 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
 
     fun loadChapter(destination: Screen.Reader) {
         chapterJob?.cancel()
+        val key = OfflineKey(destination.comic.summary.id, destination.chapter.id)
+        val prefetched = prefetchedChapter?.takeIf { it.key == key && it.expiresAt > SystemClock.elapsedRealtime() }
+        prefetchedChapter = null
         _pages.value = LoadState.Loading
         chapterJob = viewModelScope.launch {
             request(
                 load = {
-                    offline.pages(OfflineKey(destination.comic.summary.id, destination.chapter.id)) ?: run {
+                    offline.pages(key) ?: run {
                         if (destination.offlineOnly) throw SourceException("这一章尚未下载")
-                        source.pages(destination.chapter.id)
+                        prefetched?.pages ?: source.pages(destination.chapter.id)
                     }
                 },
                 success = { _pages.value = LoadState.Ready(it) },
                 failure = { _pages.value = LoadState.Failed(it) },
             )
         }
+    }
+
+    suspend fun prefetchNextChapter(destination: Screen.Reader, next: Chapter, widthPixels: Int) {
+        if (destination.offlineOnly || _screen.value !== destination || !canPrefetchChapter.value) return
+        val key = OfflineKey(destination.comic.summary.id, next.id)
+        if (downloads.value.saved.any { it.key == key }) return
+        val cached = prefetchedChapter?.takeIf { it.key == key && it.expiresAt > SystemClock.elapsedRealtime() }
+        val pages = cached?.pages ?: source.pages(next.id)
+        currentCoroutineContext().ensureActive()
+        if (_screen.value !== destination || !canPrefetchChapter.value || pages.isEmpty()) return
+        prefetchedChapter = cached ?: PrefetchedChapter(key, pages, SystemClock.elapsedRealtime() + 120_000L)
+        pages.first().preload(widthPixels)
     }
 
     fun savePosition(comic: ComicSummary, chapter: Chapter, reading: ChapterReading) {
@@ -578,6 +631,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         when (val destination = _screen.value) {
             is Screen.Reader -> {
                 chapterJob?.cancel()
+                prefetchedChapter = null
                 _screen.value = destination.returnTo
             }
             is Screen.Detail -> {

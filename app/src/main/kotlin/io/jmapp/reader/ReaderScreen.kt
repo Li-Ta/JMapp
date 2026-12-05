@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,17 +57,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -83,11 +91,13 @@ private val PageRetryDelays = longArrayOf(900L, 2_200L)
 internal fun ReaderScreen(
     destination: Screen.Reader,
     state: LoadState<List<MangaPage>>,
-    narrow: Boolean,
+    width: ReaderWidth,
+    canPrefetchChapter: Boolean,
     saveMessage: String?,
     onRetry: () -> Unit,
     onPosition: (ChapterReading) -> Unit,
     onChapter: (Chapter) -> Unit,
+    onPrefetchNext: suspend (Chapter, Int) -> Unit,
     onDownloadNext: (Chapter, DownloadTask?) -> Unit,
     downloadState: DownloadsState?,
     immersive: Boolean,
@@ -102,11 +112,11 @@ internal fun ReaderScreen(
             modifier = modifier.fillMaxSize().background(ReaderBackground),
             contentAlignment = Alignment.TopCenter,
         ) {
-            val pageWidth = if (narrow) minOf(maxWidth * 0.82f, 540.dp) else minOf(maxWidth, 720.dp)
+            val pageWidth = minOf(maxWidth * width.fraction, width.maxDp.dp)
             val widthPixels = with(LocalDensity.current) { pageWidth.roundToPx() }.coerceAtLeast(1)
             var latestPosition by remember { mutableStateOf(destination.start) }
-            val start = remember(narrow) { latestPosition }
-            key(narrow) {
+            val start = remember(width) { latestPosition }
+            key(width) {
                 ChapterPages(
                     destination = destination,
                     pages = state.data,
@@ -119,6 +129,8 @@ internal fun ReaderScreen(
                         onPosition(reading)
                     },
                     onChapter = onChapter,
+                    canPrefetchChapter = canPrefetchChapter,
+                    onPrefetchNext = onPrefetchNext,
                     onDownloadNext = onDownloadNext,
                     immersive = immersive,
                     onToggleImmersive = onToggleImmersive,
@@ -140,6 +152,8 @@ private fun ChapterPages(
     saveMessage: String?,
     onPosition: (ChapterReading) -> Unit,
     onChapter: (Chapter) -> Unit,
+    canPrefetchChapter: Boolean,
+    onPrefetchNext: suspend (Chapter, Int) -> Unit,
     onDownloadNext: (Chapter, DownloadTask?) -> Unit,
     immersive: Boolean,
     onToggleImmersive: () -> Unit,
@@ -163,7 +177,10 @@ private fun ChapterPages(
     }
     val saveLatest by rememberUpdatedState(onPosition)
     val toggleImmersive by rememberUpdatedState(onToggleImmersive)
+    val allowNext by rememberUpdatedState(canPrefetchChapter)
+    val prefetchNext by rememberUpdatedState(onPrefetchNext)
     val pageWidth by rememberUpdatedState(widthPixels)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var lastImageHeight by remember(pages) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var showPageJump by rememberSaveable { mutableStateOf(false) }
@@ -187,28 +204,37 @@ private fun ChapterPages(
         }
     }
 
-    LaunchedEffect(scroll, pages, widthPixels) {
-        // Cancel prefetch when visible pages change or a timeout puts the reader in weak-network mode.
+    LaunchedEffect(lifecycle, scroll, pages, widthPixels, next) {
+        var nextAttempted = false
         // https://developer.android.com/develop/ui/compose/side-effects#snapshotFlow
-        snapshotFlow {
-            val visible = scroll.layoutInfo.visibleItemsInfo.map { it.index }.filter { it in pages.indices }
-            visible.lastOrNull()?.takeIf { !weakNetwork && !scroll.isScrollInProgress && visible.all { loaded[it] == true } }
-        }.collectLatest { lastVisible ->
-                if (lastVisible == null) return@collectLatest
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow {
+                val visible = scroll.layoutInfo.visibleItemsInfo.map { it.index }.filter { it in pages.indices }
+                val last = visible.lastOrNull()?.takeIf {
+                    !weakNetwork && !scroll.isScrollInProgress && visible.all { loaded[it] == true }
+                }
+                last?.let { it to allowNext }
+            }.collectLatest { target ->
+                if (target == null) return@collectLatest
+                val (lastVisible, allowNextChapter) = target
+                // A scroll or network change cancels speculative work before reading resumes.
                 val end = minOf(lastVisible + 2, pages.lastIndex)
-                for (index in lastVisible + 1..end) {
-                    try {
+                try {
+                    for (index in lastVisible + 1..end) {
                         pages[index].preload(widthPixels)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        if (error.isPageTimeout()) {
-                            weakNetwork = true
-                            break
-                        }
                     }
+                    if (next != null && allowNextChapter && !nextAttempted && lastVisible >= pages.lastIndex - 1) {
+                        prefetchNext(next, widthPixels)
+                        nextAttempted = true
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (allowNextChapter && lastVisible >= pages.lastIndex - 1) nextAttempted = true
+                    if (error.isPageTimeout()) weakNetwork = true
                 }
             }
+        }
     }
 
     LaunchedEffect(scroll, pages.size) {
@@ -257,7 +283,7 @@ private fun ChapterPages(
             },
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            itemsIndexed(pages, key = { index, _ -> index }) { index, page ->
+            itemsIndexed(pages, key = { index, _ -> index }, contentType = { _, _ -> "page" }) { index, page ->
                 val visible by remember(scroll, index) {
                     derivedStateOf { scroll.layoutInfo.visibleItemsInfo.any { it.index == index } }
                 }
@@ -276,7 +302,7 @@ private fun ChapterPages(
                     },
                 )
             }
-            item(key = "chapter-navigation") {
+            item(key = "chapter-navigation", contentType = "navigation") {
                 Surface(color = ReaderBackground, contentColor = ReaderInk) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -463,12 +489,7 @@ private fun ReaderImage(
                     DisposableEffect(page) { onDispose { reportHeight(0) } }
                     Modifier.onSizeChanged { reportHeight(it.height) }
                 }
-                Image(
-                    bitmap = remember(image) { image.asImageBitmap() },
-                    contentDescription = "第 ${index + 1} 页图片",
-                    modifier = Modifier.fillMaxSize().then(measure),
-                    contentScale = ContentScale.Fit,
-                )
+                ZoomablePage(image, index, Modifier.fillMaxSize().then(measure))
             }
             failed -> TextButton(onClick = { attempts++ }) {
                 Text("第 ${index + 1} 页加载失败 · 重试", color = ReaderInk)
@@ -476,6 +497,50 @@ private fun ReaderImage(
             retrying -> Text("第 ${index + 1} 页正在重试", color = ReaderInk,
                 style = MaterialTheme.typography.bodySmall)
             else -> CircularProgressIndicator(Modifier.size(23.dp), color = Color(0xFF9BDCBA), strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+private fun ZoomablePage(image: Bitmap, index: Int, modifier: Modifier) {
+    var zoom by remember(image) { mutableFloatStateOf(1f) }
+    var pan by remember(image) { mutableStateOf(Offset.Zero) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    // https://developer.android.com/develop/ui/compose/touch-input/pointer-input/multi-touch
+    val transform = rememberTransformableState { scale, movement, _ ->
+        val next = (zoom * scale).coerceIn(1f, 3f)
+        val moved = pan * (next / zoom) + movement
+        val boundX = viewport.width * (next - 1f) / 2f
+        val boundY = viewport.height * (next - 1f) / 2f
+        pan = Offset(moved.x.coerceIn(-boundX, boundX), moved.y.coerceIn(-boundY, boundY))
+        zoom = next
+    }
+    val zoomed by remember(image) { derivedStateOf { zoom > 1f } }
+    Box(modifier.clipToBounds().onSizeChanged { viewport = it }.transformable(transform, canPan = { zoomed })) {
+        Image(
+            bitmap = remember(image) { image.asImageBitmap() },
+            contentDescription = "第 ${index + 1} 页图片",
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = zoom
+                scaleY = zoom
+                translationX = pan.x
+                translationY = pan.y
+            },
+            contentScale = ContentScale.Fit,
+        )
+        if (zoomed) {
+            Surface(
+                onClick = {
+                    zoom = 1f
+                    pan = Offset.Zero
+                },
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                shape = MaterialTheme.shapes.small,
+                color = ReaderBackground,
+                contentColor = ReaderInk,
+            ) {
+                Text("复位", Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            }
         }
     }
 }

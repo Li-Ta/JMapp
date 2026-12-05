@@ -28,7 +28,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +59,7 @@ internal fun FavoritesScreen(
     layout: CatalogLayout,
     onLogin: () -> Unit,
     onRefresh: () -> Unit,
+    onRetryUpdates: () -> Unit,
     onFolder: (Int) -> Unit,
     onOrder: (FavoriteOrder) -> Unit,
     onCreate: (String) -> Unit,
@@ -85,10 +85,6 @@ internal fun FavoritesScreen(
     modifier: Modifier = Modifier,
 ) {
     val accountId = account.account?.id
-    LaunchedEffect(accountId, account.busy, state.attempted) {
-        if (accountId != null && !account.busy && !state.attempted) onRefresh()
-    }
-
     CenteredContent(modifier) {
         if (accountId == null) {
             if (account.busy) LoadingPanel("正在读取账号")
@@ -219,7 +215,7 @@ internal fun FavoritesScreen(
                                 )
                             },
                         )
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "favorite-status", contentType = "status", span = { GridItemSpan(maxLineSpan) }) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 when {
                                     state.loading || !state.attempted -> LoadingPanel("正在读取收藏")
@@ -236,7 +232,11 @@ internal fun FavoritesScreen(
                                     ) { Text("加载更多") }
                                 }
                                 if (tracking.onlyUpdates && tracking.failures > 0) {
-                                    StatusPanel("${tracking.failures} 部漫画未能检查更新", "刷新重试", onRefresh)
+                                    StatusPanel(
+                                        "${tracking.failures} 部漫画未能检查更新",
+                                        "重试失败项".takeUnless { tracking.checking || account.busy },
+                                        onRetryUpdates,
+                                    )
                                 }
                             }
                         }
@@ -362,7 +362,8 @@ private fun FollowedComicsDialog(
 @Composable
 internal fun FavoriteUpdateLabel(update: FavoriteUpdate) {
     Text(
-        "新增 ${update.count} 章 · 从 ${update.first.title} 开始",
+        if (update.cached) "上次检查 · 新增 ${update.count} 章"
+        else "新增 ${update.count} 章 · 从 ${update.first.title} 开始",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.primary,
         maxLines = 2,

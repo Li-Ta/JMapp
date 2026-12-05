@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.util.AtomicFile
 import java.io.File
@@ -11,6 +12,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -20,6 +23,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -104,6 +108,7 @@ internal data class DownloadTask(
     val paused: Boolean = false,
     val allowMobile: Boolean = false,
     val repair: OfflineRepairTarget? = null,
+    val bytesDone: Long = 0L,
 ) {
     val key get() = OfflineKey(comic.summary.id, chapter.id)
     val waitingForSpace get() = requiredFreeBytes > 0
@@ -117,6 +122,39 @@ internal enum class DownloadOutcome { Completed, Failed, StorageBlocked }
 internal enum class DownloadTransfer { Copy, Move }
 
 internal data class DownloadTransferProgress(val type: DownloadTransfer, val processed: Int, val total: Int)
+internal data class DownloadSpeed(val bytesPerSecond: Long, val remainingSeconds: Long? = null)
+
+private class DownloadMeter {
+    private val received = AtomicLong()
+    private var previousBytes = 0L
+    private val recentRates = ArrayDeque<Long>()
+    // https://developer.android.com/reference/android/os/SystemClock#elapsedRealtime()
+    private var sampledAt = SystemClock.elapsedRealtime()
+
+    fun receive(bytes: Long) {
+        received.addAndGet(bytes)
+    }
+
+    fun sample(task: DownloadTask?): DownloadSpeed? {
+        val current = received.get()
+        val now = SystemClock.elapsedRealtime()
+        val rate = (current - previousBytes) * 1_000L / (now - sampledAt).coerceAtLeast(1L)
+        sampledAt = now
+        previousBytes = current
+        if (rate == 0L) recentRates.clear() else {
+            recentRates.addLast(rate)
+            if (recentRates.size > 4) recentRates.removeFirst()
+        }
+        if (task == null || task.pageCount == 0 || task.pagesDone >= task.pageCount) return null
+        val speed = recentRates.average().takeUnless(Double::isNaN)?.toLong() ?: 0L
+        val stable = recentRates.size >= 3 && recentRates.max() <= 2L * recentRates.min()
+        val seconds = if (stable && task.pagesDone >= 3 && task.bytesDone > 0L) {
+            val bytesPerPage = task.bytesDone.toDouble() / task.pagesDone
+            ceil(bytesPerPage * (task.pageCount - task.pagesDone) / speed).toLong().coerceAtLeast(1L)
+        } else null
+        return DownloadSpeed(speed, seconds)
+    }
+}
 
 internal data class DownloadCleanup(val copies: List<OfflineChapter>) {
     val chapters: Int get() = copies.distinctBy(OfflineChapter::key).size
@@ -131,6 +169,7 @@ internal data class DownloadsState(
     val tasks: List<DownloadTask> = emptyList(),
     val queueRevision: Long = 0,
     val active: OfflineKey? = null,
+    val speed: DownloadSpeed? = null,
     val wifiOnly: Boolean = false,
     val connection: DownloadConnection = DownloadConnection.Unavailable,
     val loading: Boolean = true,
@@ -160,6 +199,7 @@ internal class OfflineDownloads(
     context: Context,
     private val source: JmComicSource,
     private val scope: CoroutineScope,
+    private val network: DownloadNetwork,
 ) {
     private val root = File(context.filesDir, "offline-chapters")
     private val privateLocation = DownloadLocation(root.absolutePath)
@@ -170,7 +210,6 @@ internal class OfflineDownloads(
     private val queue = DownloadQueueStore(File(context.filesDir, "download-queue"))
     private val index = OfflineLibraryIndex(File(context.filesDir, "offline-library.json"), root)
     private val indexChanges = Channel<OfflineLibrarySnapshot>(Channel.CONFLATED)
-    private val network = DownloadNetwork(context)
     private val power = context.getSystemService(PowerManager::class.java)
     private val files = Mutex()
     private val queueLock = Mutex()
@@ -805,7 +844,7 @@ internal class OfflineDownloads(
             readPage(chapter, page)
         } }
         val task = DownloadTask(chapter.comic, chapter.chapter, location)
-        return write(task, pages, number, chapter.savedAt) { _, _ -> }
+        return write(task, pages, number, chapter.savedAt) { _, _, _ -> }
     }
 
     private suspend fun moveChapter(destination: OfflineChapter, originals: List<OfflineChapter>) {
@@ -884,7 +923,7 @@ internal class OfflineDownloads(
         number: Int,
         savedAt: Long,
         checkpoint: DownloadCheckpoint? = null,
-        progress: suspend (Int, Int) -> Unit,
+        progress: suspend (Int, Int, Long) -> Unit,
     ): OfflineChapter = if (task.location.tree == null) disk.write(task, pages, savedAt, checkpoint, progress)
         else shared.write(task, pages, number, savedAt, checkpoint, { storage.availableBytes(task.location) }, progress)
 
@@ -898,7 +937,7 @@ internal class OfflineDownloads(
                 it.libraryVerified && !it.cancelling && (!it.hasRunnable || it.tasks.any(it::canDownload))
             }
             val task = current.tasks.firstOrNull(current::canDownload) ?: break
-            _state.update { it.copy(active = task.key) }
+            _state.update { it.copy(active = task.key, speed = null) }
             try {
                 var queueError = false
                 var outcome: DownloadOutcome? = null
@@ -951,19 +990,32 @@ internal class OfflineDownloads(
                 if (queueError) break
             } finally {
                 activeWork = null
-                _state.update { it.copy(active = null) }
+                _state.update { it.copy(active = null, speed = null) }
             }
         }
     }
 
-    private suspend fun download(task: DownloadTask) {
-        downloadChapter(task)
-        discardStage(task)
-        editQueue { it.filterNot { candidate -> candidate.key == task.key } }
-        refreshRemainingSpace()
+    private suspend fun download(task: DownloadTask) = coroutineScope {
+        val meter = DownloadMeter()
+        val sampling = launch {
+            while (true) {
+                delay(1_000)
+                val current = _state.value
+                val speed = meter.sample(current.tasks.firstOrNull { it.key == task.key && current.canDownload(it) })
+                _state.update { if (it.active == task.key) it.copy(speed = speed) else it }
+            }
+        }
+        try {
+            downloadChapter(task, meter::receive)
+            discardStage(task)
+            editQueue { it.filterNot { candidate -> candidate.key == task.key } }
+            refreshRemainingSpace()
+        } finally {
+            sampling.cancel()
+        }
     }
 
-    private suspend fun downloadChapter(task: DownloadTask) = files.withLock {
+    private suspend fun downloadChapter(task: DownloadTask, onBytesRead: (Long) -> Unit) = files.withLock {
         if (task.repair == null && entries.any { it.key == task.key && it.folder.tree == task.location.tree }) return@withLock
         task.location.tree?.let { shared.requireWritable(it) }
         if (withContext(Dispatchers.IO) { storage.availableBytes(task.location) } == 0L) throw DownloadSpaceException(1)
@@ -976,13 +1028,13 @@ internal class OfflineDownloads(
                 val current = _state.value
                 current.requiresWifi(current.tasks.firstOrNull { it.key == task.key } ?: task)
             }
-            val pages = network.get(wifiOnly) { source.downloadPages(task.chapter.id) }.map { page ->
+            val pages = network.get(wifiOnly) { source.downloadPages(task.chapter.id, onBytesRead) }.map { page ->
                 page.copy(fetch = { network.get(wifiOnly, page.fetch) })
             }
             val saved = if (task.repair != null) repair(task, task.repair, pages) else {
                 val number = task.comic.chapters.indexOf(task.chapter) + 1
-                write(task, pages, number, System.currentTimeMillis(), queue.checkpoint(task)) { done, total ->
-                    markDownloadProgress(task.key, done, total)
+                write(task, pages, number, System.currentTimeMillis(), queue.checkpoint(task)) { done, total, bytes ->
+                    markDownloadProgress(task.key, done, total, bytes)
                 }
             }
             add(saved)
@@ -991,10 +1043,10 @@ internal class OfflineDownloads(
         }
     }
 
-    private fun markDownloadProgress(key: OfflineKey, done: Int, total: Int) {
+    private fun markDownloadProgress(key: OfflineKey, done: Int, total: Int, bytes: Long) {
         _state.update { state ->
             state.copy(tasks = state.tasks.map {
-                if (it.key == key) it.copy(pagesDone = done, pageCount = total) else it
+                if (it.key == key) it.copy(pagesDone = done, pageCount = total, bytesDone = bytes) else it
             })
         }
     }
@@ -1011,7 +1063,8 @@ internal class OfflineDownloads(
                 throw SourceException("图源的章节页序已变化，暂时无法安全补页")
             }
             val count = target.pages.size
-            markDownloadProgress(task.key, 0, count)
+            var bytesDone = 0L
+            markDownloadProgress(task.key, 0, count, bytesDone)
             for ((index, page) in target.pages.withIndex()) {
                 ensureActive()
                 if (!pageIsReadable(chapter, page)) {
@@ -1031,9 +1084,10 @@ internal class OfflineDownloads(
                         }
                         val repaired = reopen(live) ?: throw SourceException("暂时无法检查补过的图片")
                         if (!pageIsReadable(repaired, page)) throw SourceException("第 ${page + 1} 页补下载后仍无法读取")
+                        bytesDone += bytes.size
                     }
                 }
-                markDownloadProgress(task.key, index + 1, count)
+                markDownloadProgress(task.key, index + 1, count, bytesDone)
             }
             reopen(chapter) ?: throw SourceException("暂时无法检查补页结果")
         }
@@ -1099,7 +1153,7 @@ private class OfflineChapterFiles(private val root: File) {
         pages: List<DownloadPage>,
         savedAt: Long,
         checkpoint: DownloadCheckpoint?,
-        onProgress: suspend (Int, Int) -> Unit,
+        onProgress: suspend (Int, Int, Long) -> Unit,
     ): OfflineChapter = withContext(Dispatchers.IO) {
         if (pages.isEmpty()) throw SourceException("这一章没有可下载的图片")
         find(task.key)?.let { return@withContext it }

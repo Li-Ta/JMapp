@@ -20,24 +20,24 @@ internal class ImageRequestPriority {
         }
     }
 
-    suspend fun background(request: suspend () -> ByteArray): ByteArray {
+    suspend fun <T : Any> background(request: suspend () -> T): T {
         while (true) {
             visibleRequests.first { it == 0 }
-            val bytes = coroutineScope {
+            val result = coroutineScope {
                 val visible = async(start = CoroutineStart.UNDISPATCHED) { visibleRequests.first { it > 0 } }
                 val transfer = async(start = CoroutineStart.LAZY) { request() }
                 try {
-                    select<ByteArray?> {
+                    select<T?> {
                         visible.onAwait { null }
                         transfer.onAwait { it }
                     }
                 } finally {
                     visible.cancel()
-                    // The downloader retries only this image. Its saved pages stay in the checkpoint.
+                    // Restart only the interrupted image after any visible requests finish.
                     transfer.cancel()
                 }
             }
-            if (bytes != null) return bytes
+            if (result != null) return result
         }
     }
 }

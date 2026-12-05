@@ -148,13 +148,13 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
         }
     }
 
-    suspend fun downloadPages(chapterId: String): List<DownloadPage> = withContext(Dispatchers.IO) {
+    suspend fun downloadPages(chapterId: String, onBytesRead: ((Long) -> Unit)? = null): List<DownloadPage> = withContext(Dispatchers.IO) {
         chapterManifest(chapterId).map { image ->
             val fetch: suspend () -> ByteArray = {
                 withContext(Dispatchers.IO) {
                     val key = chapterImages.cacheKey(image)
                     diskCache.read(key) ?: imagePriority.background {
-                        diskCache.read(key) ?: chapterImages.fetch(image)
+                        diskCache.read(key) ?: chapterImages.fetch(image, onBytesRead)
                     }
                 }
             }
@@ -196,28 +196,29 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
             val diskKey = chapterImages.cacheKey(image)
             val memoryKey = "$diskKey:$width"
             val lock = imageLocks[diskKey.hashCode() and imageLocks.lastIndex]
-            images.get(memoryKey) ?: lock.withLock {
-                images.get(memoryKey) ?: imageSlots.withPermit {
-                    val generation = diskCache.generation
-                    val saved = diskCache.read(diskKey)?.let { bytes ->
-                        try {
-                            decodePage(bytes, width)
-                        } catch (_: IOException) {
-                            diskCache.remove(diskKey)
-                            null
+            images.get(memoryKey)?.let { return@withContext it }
+            val load: suspend () -> Bitmap = {
+                lock.withLock {
+                    images.get(memoryKey) ?: imageSlots.withPermit {
+                        val generation = diskCache.generation
+                        val saved = diskCache.read(diskKey)?.let { bytes ->
+                            try {
+                                decodePage(bytes, width)
+                            } catch (_: IOException) {
+                                diskCache.remove(diskKey)
+                                null
+                            }
                         }
-                    }
-                    val bitmap = saved ?: run {
-                        val loadAndCache: suspend () -> Bitmap = {
+                        val bitmap = saved ?: run {
                             val bytes = chapterImages.fetch(image)
                             decodePage(bytes, width).also { diskCache.write(diskKey, bytes, generation) }
                         }
-                        if (visible) imagePriority.visible(loadAndCache) else loadAndCache()
+                        if (diskCache.generation == generation) images.put(memoryKey, bitmap)
+                        bitmap
                     }
-                    if (diskCache.generation == generation) images.put(memoryKey, bitmap)
-                    bitmap
                 }
             }
+            if (visible) imagePriority.visible(load) else imagePriority.background(load)
         }
 
     fun clearImageMemory() = images.evictAll()

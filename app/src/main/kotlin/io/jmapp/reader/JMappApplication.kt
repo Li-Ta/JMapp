@@ -10,7 +10,8 @@ internal class JMappApplication : Application() {
     val diskCache by lazy { ReaderDiskCache(this) }
     val account by lazy { AccountSource(this) }
     val source by lazy { JmComicSource(diskCache, account) }
-    val offline by lazy { OfflineDownloads(this, source, appScope) }
+    val downloadNetwork by lazy { DownloadNetwork(this) }
+    val offline by lazy { OfflineDownloads(this, source, appScope, downloadNetwork) }
     val follows by lazy { FollowUpdates(this, appScope, source::updatedDetail) }
     val updates by lazy { AppUpdates(this, appScope) }
     val updateDownloads by lazy { AppUpdateDownloads(this, appScope) }

@@ -73,7 +73,13 @@ internal class DownloadQueueStore(private val directory: File) {
                 repair = repair,
             )
             if (repair != null) task.copy(pageCount = repair.pages.size)
-            else checkpoint(task).read().let { state -> task.copy(pagesDone = state.pages.size, pageCount = state.total) }
+            else checkpoint(task).read().let { state ->
+                task.copy(
+                    pagesDone = state.pages.size,
+                    pageCount = state.total,
+                    bytesDone = state.pages.sumOf { it.bytes.coerceAtLeast(0L) },
+                )
+            }
         }.distinctBy(DownloadTask::key)
         val holds = restored.filter { it.waitingForSpace }.groupBy { it.location.tree }
             .mapValues { (_, blocked) -> blocked.maxOf(DownloadTask::requiredFreeBytes) }
@@ -142,7 +148,7 @@ internal suspend fun writeDownloadPages(
     isIntact: (Int, StoredDownloadPage) -> Boolean,
     clearUnverified: (Set<String>) -> Unit,
     writePage: (Int, String, ByteArray) -> String,
-    onProgress: suspend (Int, Int) -> Unit,
+    onProgress: suspend (Int, Int, Long) -> Unit,
 ): List<StoredDownloadPage> {
     val written = mutableListOf<StoredDownloadPage>()
     for ((index, saved) in checkpoint?.read()?.pages.orEmpty().take(pages.size).withIndex()) {
@@ -154,7 +160,8 @@ internal suspend fun writeDownloadPages(
         checkpoint.save(pages.size, written)
         clearUnverified(written.map(StoredDownloadPage::name).toSet())
     }
-    onProgress(written.size, pages.size)
+    var bytesDone = written.sumOf(StoredDownloadPage::bytes)
+    onProgress(written.size, pages.size, bytesDone)
     for (index in written.size until pages.size) {
         currentCoroutineContext().ensureActive()
         val data = pages[index].fetch()
@@ -163,7 +170,8 @@ internal suspend fun writeDownloadPages(
         val name = writePage(index, mime, data)
         written.add(StoredDownloadPage(pages[index].key, name, data.size.toLong(), if (checkpoint == null) "" else digest(data)))
         checkpoint?.save(pages.size, written)
-        onProgress(index + 1, pages.size)
+        bytesDone += data.size
+        onProgress(index + 1, pages.size, bytesDone)
     }
     return written
 }

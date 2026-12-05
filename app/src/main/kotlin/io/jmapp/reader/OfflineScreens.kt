@@ -1,6 +1,7 @@
 package io.jmapp.reader
 
 import android.net.Uri
+import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -316,7 +317,7 @@ internal fun DownloadsScreen(
                             }
                         }
                     }
-                    items(failed, key = { "failed-${it.key.comicId}-${it.key.chapterId}" }) { task ->
+                    items(failed, key = { "failed-${it.key.comicId}-${it.key.chapterId}" }, contentType = { "download-task" }) { task ->
                         DownloadTaskCard(
                             task = task, active = false, waiting = null, showComic = true,
                             canAct = !state.cancelling && (type != DownloadFailureType.Location || !state.editingFiles),
@@ -364,13 +365,15 @@ internal fun DownloadsScreen(
                             onPrioritize = { onPrioritizeComic(comicId) },
                         )
                     }
-                    if (expanded) items(pending, key = { "task-${it.key.comicId}-${it.key.chapterId}" }) { task ->
+                    if (expanded) items(pending, key = { "task-${it.key.comicId}-${it.key.chapterId}" },
+                        contentType = { "download-task" }) { task ->
                         val active = task.key == state.active
                         DownloadTaskCard(
                             task = task, active = active, waiting = state.waitReason(task),
                             canAct = !state.cancelling, canPrioritize = !active && task.key != first,
                             onContinue = onContinueDownload, onPause = onPause, onPrioritize = onPrioritize,
                             onDismiss = { confirmDiscard = it },
+                            speed = state.speed.takeIf { active },
                         )
                     }
                 }
@@ -898,7 +901,9 @@ private fun DownloadTaskCard(
     onPause: (DownloadTask) -> Unit,
     onPrioritize: (DownloadTask) -> Unit,
     onDismiss: (DownloadTask) -> Unit,
+    speed: DownloadSpeed? = null,
 ) {
+    val context = LocalContext.current
     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
@@ -919,6 +924,15 @@ private fun DownloadTaskCard(
             val detail = if (task.pageCount == 0) status else "$status · ${task.pagesDone} / ${task.pageCount} 页"
             Text(detail, style = MaterialTheme.typography.bodySmall,
                 color = if (task.error == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+            val running = speed.takeIf { active && waiting == null && task.runnable }
+            val traffic = listOfNotNull(
+                task.bytesDone.takeIf { it > 0L }?.let { "已保存 ${Formatter.formatFileSize(context, it)}" },
+                running?.let { "${Formatter.formatShortFileSize(context, it.bytesPerSecond)}/s" },
+                running?.remainingSeconds?.let { "预计剩余 ${DateUtils.formatElapsedTime(it)}" },
+            ).joinToString(" · ")
+            if (traffic.isNotEmpty()) {
+                Text(traffic, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (task.failureType == DownloadFailureType.Location) {
                 Text(task.location.shortPath(), style = MaterialTheme.typography.bodySmall)
             }

@@ -26,7 +26,7 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
     private val app = application as JMappApplication
     private val source = app.account
     private val library = LibraryPreferences(application)
-    private val favoriteTracking = FavoriteTracking(viewModelScope, library, app.source::updatedDetail)
+    private val favoriteTracking = FavoriteTracking(viewModelScope, library, app.diskCache, app.source::updatedDetail)
     val favoriteCatalogs = favoriteTracking.state
     private val _state = MutableStateFlow(AccountState())
     val state = _state.asStateFlow()
@@ -88,11 +88,11 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
     fun refreshFavorites(refreshFolders: Boolean = true): Boolean =
         fetchFavorites(_favorites.value, 1, refreshFolders = refreshFolders)
 
-    fun checkFavoriteUpdates(scope: FavoriteUpdateScope) {
+    fun checkFavoriteUpdates(scope: FavoriteUpdateScope, retryFailures: Boolean = false) {
         val comics = favoritesForUpdates(scope) ?: return favoriteTracking.pause()
         val ids = comics.mapTo(mutableSetOf(), ComicSummary::id)
         // A new favorite list invalidates the chapter checks started for the previous list.
-        favoriteTracking.check(scope, ids) { favoritesForUpdates(scope) === comics }
+        favoriteTracking.check(scope, ids, retryFailures) { favoritesForUpdates(scope) === comics }
     }
 
     fun pauseFavoriteUpdates() = favoriteTracking.pause()

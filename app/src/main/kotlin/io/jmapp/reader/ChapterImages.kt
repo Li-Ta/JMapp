@@ -19,6 +19,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okio.Buffer
 
 internal const val COVER_IMAGE_HOST = "cdn-msp2.jmapiproxy3.cc"
 private const val SECOND_IMAGE_HOST = "cdn-msp3.jmapiproxy3.cc"
@@ -51,7 +52,7 @@ internal class ChapterImages {
         return "${image.photoId()}:${image.scrambleId()}:$resource"
     }
 
-    suspend fun fetch(image: JmImage): ByteArray {
+    suspend fun fetch(image: JmImage, onBytesRead: ((Long) -> Unit)? = null): ByteArray {
         val original = image.downloadUrl.toHttpUrlOrNull()
             ?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
             ?: throw SourceException("图源返回了无效的图片地址")
@@ -61,7 +62,7 @@ internal class ChapterImages {
         val urls = candidates(original, image)
         for (url in urls) {
             val bytes = try {
-                read(url)
+                read(url, onBytesRead)
             } catch (e: IOException) {
                 if (e is ImageHttpError && !e.canRetry) throw e
                 if (e.isPageTimeout()) timeout = e
@@ -101,7 +102,7 @@ internal class ChapterImages {
     }
 
     // https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/suspend-cancellable-coroutine.html
-    private suspend fun read(url: HttpUrl): ByteArray = suspendCancellableCoroutine { continuation ->
+    private suspend fun read(url: HttpUrl, onBytesRead: ((Long) -> Unit)?): ByteArray = suspendCancellableCoroutine { continuation ->
         val request = Request.Builder().url(url).build()
         val call = http.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
@@ -116,10 +117,15 @@ internal class ChapterImages {
                         val body = it.body ?: throw IOException("Image response is empty")
                         if (body.contentLength() > MAX_IMAGE_BYTES) throw ImageHttpError(413)
                         val source = body.source()
-                        if (source.request(MAX_IMAGE_BYTES + 1)) throw ImageHttpError(413)
-                        source.readByteArray().also { image ->
-                            if (image.isEmpty()) throw IOException("Image response is empty")
+                        val image = Buffer()
+                        while (true) {
+                            val count = source.read(image, 64 * 1024L)
+                            if (count == -1L) break
+                            if (image.size > MAX_IMAGE_BYTES) throw ImageHttpError(413)
+                            onBytesRead?.invoke(count)
                         }
+                        if (image.size == 0L) throw IOException("Image response is empty")
+                        image.readByteArray()
                     }
                 })
             }

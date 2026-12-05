@@ -33,6 +33,7 @@ private val Context.libraryData by preferencesDataStore(name = "library")
 internal class LibraryPreferences(context: Context) {
     private val store = context.applicationContext.libraryData
     private val recentKey = stringPreferencesKey("recent_searches")
+    private val recommendationsKey = stringPreferencesKey("home_recommendations")
     private val cacheLimitKey = intPreferencesKey("reader_cache_mib")
     private val downloadLocationKey = stringPreferencesKey("download_location")
     private val downloadFoldersKey = stringSetPreferencesKey("download_folders")
@@ -60,6 +61,26 @@ internal class LibraryPreferences(context: Context) {
 
     suspend fun clearSearches() {
         store.edit { it.remove(recentKey) }
+    }
+
+    suspend fun savedRecommendations(): List<ComicSummary> {
+        val raw = data.first()[recommendationsKey] ?: return emptyList()
+        val items = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return (0 until minOf(items.length(), 48)).mapNotNull { index ->
+            val item = items.optJSONObject(index) ?: return@mapNotNull null
+            val id = item.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            ComicSummary(id, item.optString("title").ifBlank { "JM$id" }, item.optString("author"),
+                item.optString("cover").ifBlank { null })
+        }.distinctBy(ComicSummary::id)
+    }
+
+    suspend fun saveRecommendations(comics: List<ComicSummary>) {
+        val items = JSONArray()
+        for (comic in comics.take(48)) {
+            items.put(JSONObject().put("id", comic.id).put("title", comic.title)
+                .put("author", comic.author).put("cover", comic.cover.orEmpty()))
+        }
+        store.edit { it[recommendationsKey] = items.toString() }
     }
 
     suspend fun favoriteView(accountId: String): FavoriteView {

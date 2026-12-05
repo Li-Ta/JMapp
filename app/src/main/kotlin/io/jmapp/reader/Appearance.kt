@@ -5,11 +5,15 @@ import android.content.Context
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.toggleable
@@ -21,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -34,9 +39,16 @@ internal enum class CatalogLayout(val title: String) {
     Compact("紧凑"), List("列表"), Large("大图"),
 }
 
+internal enum class ReaderWidth(val title: String, val fraction: Float, val maxDp: Int) {
+    Narrow("窄版", 0.82f, 540),
+    Medium("适中", 0.88f, 600),
+    Wide("较宽", 0.94f, 660),
+    Full("全宽", 1f, 720),
+}
+
 internal data class Appearance(
     val catalog: CatalogLayout = CatalogLayout.Compact,
-    val narrowReader: Boolean = false,
+    val defaultReaderWidth: ReaderWidth = ReaderWidth.Full,
     val volumeKeyScroll: Boolean = true,
     val keepReaderAwake: Boolean = false,
 )
@@ -49,13 +61,15 @@ private val keepReaderAwakeKey = booleanPreferencesKey("reader_keep_awake")
 
 internal class AppearanceStore(context: Context) {
     private val preferences = context.applicationContext.appearancePreferences
+    private val data = preferences.data.catch { error ->
+        if (error is IOException) emit(emptyPreferences()) else throw error
+    }
 
-    val states = preferences.data
-        .catch { error -> if (error is IOException) emit(emptyPreferences()) else throw error }
+    val states = data
         .map { values ->
             Appearance(
                 catalog = CatalogLayout.entries.firstOrNull { it.name == values[catalogLayoutKey] } ?: CatalogLayout.Compact,
-                narrowReader = values[narrowReaderKey] ?: false,
+                defaultReaderWidth = if (values[narrowReaderKey] == true) ReaderWidth.Narrow else ReaderWidth.Full,
                 volumeKeyScroll = values[volumeKeyScrollKey] ?: true,
                 keepReaderAwake = values[keepReaderAwakeKey] ?: false,
             )
@@ -65,8 +79,16 @@ internal class AppearanceStore(context: Context) {
         preferences.edit { it[catalogLayoutKey] = layout.name }
     }
 
-    suspend fun toggleReaderWidth() {
-        preferences.edit { it[narrowReaderKey] = !(it[narrowReaderKey] ?: false) }
+    fun readerWidth(comicId: String) = data.map { values ->
+        val name = values[readerWidthKey(comicId)]
+        ReaderWidth.entries.firstOrNull { it.name == name }
+    }
+
+    suspend fun setReaderWidth(comicId: String, width: ReaderWidth?) {
+        val key = readerWidthKey(comicId)
+        preferences.edit {
+            if (width == null) it.remove(key) else it[key] = width.name
+        }
     }
 
     suspend fun setVolumeKeyScroll(enabled: Boolean) {
@@ -76,11 +98,15 @@ internal class AppearanceStore(context: Context) {
     suspend fun setKeepReaderAwake(enabled: Boolean) {
         preferences.edit { it[keepReaderAwakeKey] = enabled }
     }
+
+    private fun readerWidthKey(comicId: String) = stringPreferencesKey("reader_width_$comicId")
 }
 
 @Composable
 internal fun ReaderControlsDialog(
     appearance: Appearance,
+    comicWidth: ReaderWidth?,
+    onWidth: (ReaderWidth?) -> Unit,
     onVolume: (Boolean) -> Unit,
     onKeepAwake: (Boolean) -> Unit,
     onClose: () -> Unit,
@@ -89,7 +115,22 @@ internal fun ReaderControlsDialog(
         onDismissRequest = onClose,
         title = { Text("阅读设置") },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("当前漫画的页宽", style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = comicWidth == null,
+                        onClick = { onWidth(null) },
+                        label = { Text("默认 · ${appearance.defaultReaderWidth.title}") },
+                    )
+                    for (width in ReaderWidth.entries) {
+                        FilterChip(
+                            selected = comicWidth == width,
+                            onClick = { onWidth(width) },
+                            label = { Text(width.title) },
+                        )
+                    }
+                }
                 ReaderSwitch("音量键翻屏", appearance.volumeKeyScroll, onVolume)
                 ReaderSwitch("阅读时屏幕常亮", appearance.keepReaderAwake, onKeepAwake)
             }

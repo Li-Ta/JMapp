@@ -137,7 +137,7 @@ internal class SharedOfflineChapters(private val resolver: ContentResolver) {
         savedAt: Long,
         checkpoint: DownloadCheckpoint?,
         availableBytes: () -> Long?,
-        onProgress: suspend (Int, Int) -> Unit,
+        onProgress: suspend (Int, Int, Long) -> Unit,
     ): OfflineChapter = withContext(Dispatchers.IO) {
         if (pages.isEmpty()) throw SourceException("这一章没有可下载的图片")
         val tree = requireNotNull(task.location.tree)
