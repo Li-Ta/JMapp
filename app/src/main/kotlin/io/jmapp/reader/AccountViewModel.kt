@@ -23,9 +23,10 @@ internal data class AccountState(
 )
 
 internal class AccountViewModel(application: Application) : AndroidViewModel(application) {
-    private val source = AccountSource(application)
+    private val app = application as JMappApplication
+    private val source = app.account
     private val library = LibraryPreferences(application)
-    private val favoriteTracking = FavoriteTracking(viewModelScope, library, (application as JMappApplication).source::updatedDetail)
+    private val favoriteTracking = FavoriteTracking(viewModelScope, library, app.source::updatedDetail)
     val favoriteCatalogs = favoriteTracking.state
     private val _state = MutableStateFlow(AccountState())
     val state = _state.asStateFlow()
@@ -347,7 +348,7 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
     private suspend fun handleAccountError(error: Exception, show: (String) -> Unit) {
         if (error.requiresLogin()) {
             try {
-                source.signOut()
+                source.signOut(revokeRemote = false)
                 _favorites.value = FavoritesState()
                 _favoriteEditor.value = null
                 _state.value = AccountState(busy = false, message = "登录会话已过期，请重新登录")
@@ -377,9 +378,3 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
         }
     }
 }
-
-private fun Exception.requiresLogin(): Boolean =
-    this is SessionExpired || generateSequence<Throwable>(this) { it.cause }.take(8).any { error ->
-        val message = error.message.orEmpty()
-        message.contains("code: 401") || message.contains("請先登入") || message.contains("请先登录")
-    }

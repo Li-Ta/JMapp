@@ -6,7 +6,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.util.Base64
+import android.util.Log
 import io.github.jukomu.jmcomic.api.enums.FavoriteFolderType
+import io.github.jukomu.jmcomic.api.exception.ResponseException
 import io.github.jukomu.jmcomic.api.model.FavoriteQuery
 import io.github.jukomu.jmcomic.api.model.JmDailyCheckInStatus
 import io.github.jukomu.jmcomic.core.client.impl.JmApiClient
@@ -23,10 +25,14 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
-import okhttp3.Interceptor
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,7 +45,7 @@ internal data class Account(
 
 internal data class DailyStatus(val eventId: Int, val signedToday: Boolean?, val signedDays: Int)
 
-internal class SessionExpired : IOException("登录会话已过期，请重新登录")
+internal class SessionExpired(cause: Throwable? = null) : SourceException("登录会话已过期，请重新登录", cause)
 
 internal class FavoriteMoveUnconfirmed(cause: Exception) :
     IOException("已收藏，暂时无法确认移动结果，可以再试一次", cause)
@@ -47,44 +53,54 @@ internal class FavoriteMoveUnconfirmed(cause: Exception) :
 private data class AccountSession(val account: Account, val host: String, val cookies: List<Cookie>)
 
 internal class AccountSource(context: Context) {
+    private class ActiveSession(val saved: AccountSession, val cookies: SessionCookies) {
+        var client: JmApiClient? = null
+    }
+
+    private data class AccountConnection(val account: Account, val api: JmApiClient)
+
     private val vault = SessionVault(context)
-    private var session: AccountSession? = null
-    private var client: JmApiClient? = null
+    private val lock = Mutex()
+    private var restored = false
+    private var active: ActiveSession? = null
     @Volatile private var favoriteOrder: FavoriteOrder? = null
 
     suspend fun restore(): Account? = withContext(Dispatchers.IO) {
-        session = vault.read()
-        session?.account
+        lock.withLock { activeSession()?.saved?.account }
     }
 
     // https://jmcomic-api-java.readthedocs.io/zh-cn/latest/features/user-checkin/#_1
     suspend fun signIn(username: String, password: String): Account = withContext(Dispatchers.IO) {
-        val authenticated = newJmClient().use { api ->
-            val user = api.login(username, password)
-            val userId = user.uid().orEmpty()
-            if (userId.isEmpty() || userId.any { it !in '0'..'9' }) {
-                throw SourceException("登录失败，请核对 JM 账号和密码")
+        lock.withLock {
+            val loginCookies = SessionCookies()
+            val authenticated = newJmClient(cookieJar = loginCookies).use { api ->
+                val user = api.login(username, password)
+                val userId = user.uid().orEmpty()
+                if (userId.isEmpty() || userId.any { it !in '0'..'9' }) {
+                    throw SourceException("登录失败，请核对 JM 账号和密码")
+                }
+                val host = api.usedDomain ?: throw SourceException("服务没有返回有效的登录会话")
+                val cookies = loginCookies.forHost(host)
+                if (cookies.isEmpty()) throw SourceException("服务没有返回有效的登录会话")
+                val name = user.username().orEmpty().ifBlank { username }
+                AccountSession(
+                    account = Account(
+                        id = userId,
+                        username = name,
+                        displayName = user.firstName().orEmpty().ifBlank { name },
+                        level = user.levelName().orEmpty(),
+                    ),
+                    host = host,
+                    cookies = cookies,
+                )
             }
-            val host = api.usedDomain ?: throw SourceException("服务没有返回有效的登录会话")
-            val name = user.username().orEmpty().ifBlank { username }
-            val cookies = api.cookies.validFor(host)
-            if (cookies.isEmpty()) throw SourceException("服务没有返回有效的登录会话")
-            AccountSession(
-                account = Account(
-                    id = userId,
-                    username = name,
-                    displayName = user.firstName().orEmpty().ifBlank { name },
-                    level = user.levelName().orEmpty(),
-                ),
-                host = host,
-                cookies = cookies,
-            )
+            active?.cookies?.stopSaving()
+            vault.save(authenticated)
+            active?.client?.close()
+            active = keepSession(authenticated)
+            restored = true
+            authenticated.account
         }
-        vault.save(authenticated)
-        client?.close()
-        client = null
-        session = authenticated
-        authenticated.account
     }
 
     suspend fun favorites(folder: Int, order: FavoriteOrder, page: Int): FavoritesPage = withContext(Dispatchers.IO) {
@@ -159,15 +175,14 @@ internal class AccountSource(context: Context) {
     }
 
     suspend fun status(): DailyStatus = withContext(Dispatchers.IO) {
-        val account = session?.account ?: throw SessionExpired()
-        accountClient().getDailyCheckInStatus(account.id).toDailyStatus()
+        val (account, api) = requireConnection()
+        api.getDailyCheckInStatus(account.id).toDailyStatus()
     }
 
     // Always use the account ID from the authenticated session and confirm the result on the server.
     // https://jmcomic-api-java.readthedocs.io/zh-cn/latest/features/user-checkin/#_5
     suspend fun checkIn(): DailyStatus = withContext(Dispatchers.IO) {
-        val account = session?.account ?: throw SessionExpired()
-        val api = accountClient()
+        val (account, api) = requireConnection()
         val before = api.getDailyCheckInStatus(account.id).toDailyStatus()
         if (before.signedToday == true || before.eventId <= 0) return@withContext before
 
@@ -186,33 +201,77 @@ internal class AccountSource(context: Context) {
         after
     }
 
-    suspend fun signOut(): Unit = withContext(Dispatchers.IO) {
-        vault.clear()
-        session = null
-        val active = client
-        client = null
-        if (active != null) {
-            try {
-                active.logout()
-            } catch (_: Exception) {
-                // Clearing the local session also works when the service is unreachable.
-            } finally {
-                active.close()
+    suspend fun signOut(revokeRemote: Boolean = true): Unit = withContext(Dispatchers.IO) {
+        val previous = lock.withLock {
+            val session = active
+            session?.cookies?.stopSaving()
+            vault.clear()
+            active = null
+            restored = true
+            session
+        }
+        previous?.client?.use { api ->
+            if (revokeRemote) {
+                try {
+                    api.logout()
+                } catch (_: Exception) {
+                    // The local session has already been removed.
+                }
             }
         }
     }
 
-    private fun accountClient(): JmApiClient {
-        val saved = session ?: throw SessionExpired()
-        val available = saved.cookies.validFor(saved.host)
-        if (available.isEmpty()) throw SessionExpired()
-        val sorting = Interceptor { chain -> chain.proceed(chain.request().withFavoriteOrder(saved.host, favoriteOrder)) }
-        return client ?: newJmClient(saved.host, sorting, cacheAlbums = false).also {
-            it.setCookies(available)
-            client = it
+    suspend fun readingClient(): JmApiClient? = openConnection()?.api
+
+    private suspend fun accountClient(): JmApiClient = requireConnection().api
+
+    private suspend fun requireConnection(): AccountConnection = openConnection() ?: throw SessionExpired()
+
+    private suspend fun openConnection(): AccountConnection? = lock.withLock {
+        val session = activeSession() ?: return@withLock null
+        val host = session.saved.host
+        if (session.cookies.forHost(host).isEmpty()) return@withLock null
+        val api = session.client ?: run {
+            val sorting = Interceptor { chain -> chain.proceed(chain.request().withFavoriteOrder(host, favoriteOrder)) }
+            newJmClient(host, sorting, cacheAlbums = false, cookieJar = session.cookies).also { session.client = it }
         }
+        AccountConnection(session.saved.account, api)
+    }
+
+    private fun activeSession(): ActiveSession? {
+        if (!restored) {
+            active = vault.read()?.let(::keepSession)
+            restored = true
+        }
+        return active
+    }
+
+    private fun keepSession(session: AccountSession): ActiveSession {
+        val jar = SessionCookies(session.host, session.cookies) { cookies ->
+            try {
+                vault.save(session.copy(cookies = cookies))
+            } catch (_: Exception) {
+                Log.w("JMapp", "Could not save updated JM session")
+            }
+        }
+        return ActiveSession(session, jar)
     }
 }
+
+private val unauthorizedApiCode = Regex(""""code"\s*:\s*401\b""")
+
+internal fun Exception.requiresLogin(): Boolean =
+    generateSequence<Throwable>(this) { it.cause }.take(8).any { error ->
+        when (error) {
+            is SessionExpired -> true
+            is ResponseException -> {
+                val message = error.message.orEmpty()
+                error.errorCode == 401 || unauthorizedApiCode.containsMatchIn(message) ||
+                    message.contains("請先登入") || message.contains("请先登录")
+            }
+            else -> false
+        }
+    }
 
 internal fun JmDailyCheckInStatus.toDailyStatus(today: LocalDate = LocalDate.now(ZoneId.of("Asia/Shanghai"))): DailyStatus {
     val calendar = record().orEmpty().flatten()
@@ -236,11 +295,58 @@ private fun matchesDate(value: String, date: LocalDate): Boolean {
     }
 }
 
-private fun List<Cookie>.validFor(host: String): List<Cookie> {
-    val url = "https://$host/".toHttpUrlOrNull() ?: return emptyList()
-    if (url.host != host || url.username.isNotEmpty() || url.password.isNotEmpty()) return emptyList()
+private fun sessionUrl(host: String): HttpUrl? = "https://$host/".toHttpUrlOrNull()?.takeIf {
+    it.host == host && it.username.isEmpty() && it.password.isEmpty()
+}
+
+private fun Cookie.belongsTo(host: String): Boolean = host == domain || (!hostOnly && host.endsWith(".$domain"))
+
+private fun Collection<Cookie>.validFor(host: String): List<Cookie> {
+    if (sessionUrl(host) == null) return emptyList()
     val now = System.currentTimeMillis()
-    return filter { it.expiresAt > now && it.matches(url) }
+    return filter { it.expiresAt > now && it.belongsTo(host) }
+}
+
+private class SessionCookies(
+    private val host: String? = null,
+    initial: List<Cookie> = emptyList(),
+    private var onChange: ((List<Cookie>) -> Unit)? = null,
+) : CookieJar {
+    private var stored = initial.associateBy { it.key() }
+
+    @Synchronized
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        if (!accepts(url)) return emptyList()
+        val now = System.currentTimeMillis()
+        return stored.values.filter { it.expiresAt > now && it.matches(url) }.sortedByDescending { it.path.length }
+    }
+
+    @Synchronized
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (!accepts(url)) return
+        val now = System.currentTimeMillis()
+        val updated = stored.toMutableMap()
+        for (cookie in cookies.filter { it.belongsTo(url.host) }) {
+            if (cookie.expiresAt > now) updated[cookie.key()] = cookie else updated.remove(cookie.key())
+        }
+        updated.values.removeAll { it.expiresAt <= now }
+        if (updated != stored) {
+            stored = updated
+            onChange?.invoke(updated.values.toList())
+        }
+    }
+
+    @Synchronized
+    fun forHost(host: String): List<Cookie> = stored.values.validFor(host)
+
+    @Synchronized
+    fun stopSaving() {
+        onChange = null
+    }
+
+    private fun accepts(url: HttpUrl): Boolean = url.isHttps && (host == null || url.host == host)
+
+    private fun Cookie.key() = Triple(name, domain, path)
 }
 
 private class SessionVault(context: Context) {
@@ -294,9 +400,12 @@ private class SessionVault(context: Context) {
         } catch (_: FileNotFoundException) {
             return null
         }
-        val recovered = runCatching { decode(bytes) }.getOrNull()
-        if (recovered == null) clear()
-        return recovered
+        return try {
+            decode(bytes)
+        } catch (_: Exception) {
+            Log.w("JMapp", "Could not read saved JM session")
+            null
+        }
     }
 
     private fun decode(bytes: ByteArray): AccountSession? {
@@ -306,7 +415,7 @@ private class SessionVault(context: Context) {
         cipher.init(Cipher.DECRYPT_MODE, sessionKey, GCMParameterSpec(128, Base64.decode(outer.getString("iv"), Base64.NO_WRAP)))
         val data = JSONObject(cipher.doFinal(Base64.decode(outer.getString("data"), Base64.NO_WRAP)).toString(Charsets.UTF_8))
         val host = data.getString("host")
-        val url = "https://$host/".toHttpUrlOrNull() ?: return null
+        val url = sessionUrl(host) ?: return null
         val headers = data.getJSONArray("cookies")
         val cookies = (0 until headers.length())
             .mapNotNull { index -> Cookie.parse(url, headers.getString(index)) }.validFor(host)
