@@ -2,6 +2,9 @@
 package io.jmapp.reader
 
 import android.Manifest
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -12,8 +15,10 @@ import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.view.KeyEvent
+import android.view.View
 import android.view.Window
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -67,8 +72,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.animation.doOnEnd
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -89,9 +96,26 @@ class MainActivity : ComponentActivity() {
     private val readerModel: ReaderViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         // https://developer.android.com/develop/ui/compose/system/setup-e2e
         enableEdgeToEdge()
+        // https://developer.android.com/develop/ui/views/launch/splash-screen#customize-animation
+        if (savedInstanceState == null && ValueAnimator.areAnimatorsEnabled()) {
+            splashScreen.setOnExitAnimationListener { splash ->
+                val rise = 14f * resources.displayMetrics.density
+                AnimatorSet().apply {
+                    playTogether(
+                        ObjectAnimator.ofFloat(splash.iconView, View.TRANSLATION_Y, -rise),
+                        ObjectAnimator.ofFloat(splash.view, View.ALPHA, 0f),
+                    )
+                    duration = 260L
+                    interpolator = AccelerateDecelerateInterpolator()
+                    doOnEnd { splash.remove() }
+                    start()
+                }
+            }
+        }
         if (savedInstanceState == null) handleLaunch(intent)
         val app = application as JMappApplication
         val offline = app.offline

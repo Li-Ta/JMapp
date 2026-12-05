@@ -1,5 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
 
-    <style name="Theme.JMapp" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.JMapp" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/jmapp_window_background</item>
+    </style>
+
+    <!-- https://developer.android.com/reference/androidx/core/splashscreen/SplashScreen -->
+    <style name="Theme.JMapp.Starting" parent="Theme.SplashScreen.IconBackground">
+        <item name="windowSplashScreenBackground">@color/jmapp_window_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/jmapp_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">#A8DCC3</item>
+        <item name="android:windowSplashScreenBehavior" tools:targetApi="33">icon_preferred</item>
+        <item name="postSplashScreenTheme">@style/Theme.JMapp</item>
+    </style>
 </resources>

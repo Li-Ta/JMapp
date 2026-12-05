@@ -14,8 +14,8 @@ android {
         applicationId = "io.jmapp.reader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.19.2"
+        versionCode = 28
+        versionName = "0.19.3"
     }
 
     buildTypes {
@@ -47,6 +47,7 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
     implementation(libs.activity.compose)
+    implementation(libs.core.splashscreen)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.datastore.preferences)

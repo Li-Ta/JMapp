@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -41,7 +42,6 @@ private val Light = lightColorScheme(
     tertiary = Color(0xFF285B8A),
     tertiaryContainer = Color(0xFFDBECFF),
     onTertiaryContainer = Color(0xFF153B62),
-    background = Color(0xFFF6F7F1),
     onBackground = Color(0xFF202820),
     surface = Color(0xFFFDFDF8),
     onSurface = Color(0xFF202820),
@@ -63,7 +63,6 @@ private val Dark = darkColorScheme(
     tertiary = Color(0xFFA7CFFF),
     tertiaryContainer = Color(0xFF254667),
     onTertiaryContainer = Color(0xFFD4E8FF),
-    background = Color(0xFF151C18),
     onBackground = Color(0xFFE2E9DE),
     surface = Color(0xFF1C251F),
     onSurface = Color(0xFFE2E9DE),
@@ -76,8 +75,10 @@ private val Dark = darkColorScheme(
 
 @Composable
 internal fun JMTheme(content: @Composable () -> Unit) {
+    val palette = if (isSystemInDarkTheme()) Dark else Light
+    val background = colorResource(R.color.jmapp_window_background)
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) Dark else Light,
+        colorScheme = remember(palette, background) { palette.copy(background = background) },
         shapes = Shapes(
             small = RoundedCornerShape(9.dp),
             medium = RoundedCornerShape(15.dp),
