@@ -35,6 +35,7 @@ internal sealed interface Screen {
         data object Favorites : Browse
         data object Downloads : Browse
         data class DownloadFolder(val comic: ComicSummary) : Browse
+        data object About : Browse
     }
 
     data class Detail(
@@ -158,6 +159,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     }
     fun showHistory() { _screen.value = Screen.Browse.History }
     fun showFavorites() { _screen.value = Screen.Browse.Favorites }
+    fun showAbout() { _screen.value = Screen.Browse.About }
     fun showDownloads() {
         _screen.value = Screen.Browse.Downloads
         offline.refresh()
@@ -605,7 +607,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                 detailJob?.cancel()
                 _screen.value = Screen.Browse.Main
             }
-            Screen.Browse.History, Screen.Browse.Favorites -> _screen.value = Screen.Browse.Main
+            Screen.Browse.History, Screen.Browse.Favorites, Screen.Browse.About -> _screen.value = Screen.Browse.Main
             Screen.Browse.Main -> Unit
         }
     }

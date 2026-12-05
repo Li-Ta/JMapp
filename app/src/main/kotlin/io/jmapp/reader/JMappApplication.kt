@@ -11,4 +11,5 @@ internal class JMappApplication : Application() {
     val source by lazy { JmComicSource(diskCache) }
     val offline by lazy { OfflineDownloads(this, source, appScope) }
     val follows by lazy { FollowUpdates(this, appScope, source::updatedDetail) }
+    val updates by lazy { AppUpdates(this, appScope) }
 }

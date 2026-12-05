@@ -1,0 +1,41 @@
+# JMapp
+
+JMapp 是一个独立开发的第三方 Android 漫画阅读器。支持搜索、分类和续读，也可以把漫画下载到自己选择的文件夹。
+
+## 安装与更新
+
+在 Android 8.0 或更新版本上，从 [GitHub Releases](https://github.com/Li-Ta/JMapp/releases/latest) 下载最新的 JMapp APK，打开后按系统提示安装。已安装本仓库发布的版本时，可以直接覆盖安装。
+
+从 **v0.16.0** 起，JMapp 在打开时会检查 GitHub 上的正式发行版。发现带有 APK 的新版本后，会提示下载。也可以到 **个人中心 → 关于 JMapp** 查看当前版本、手动检查更新或阅读版本说明。
+
+## 功能
+
+- 首页推荐、搜索和分类浏览。
+- 按章节续读，标记阅读中和已读章节，支持沉浸模式与音量键翻屏。
+- 离线下载支持后台队列、断点续传、自选存放位置及检查补页。
+- 登录后可在个人中心签到、管理收藏目录，并为收藏漫画开启追更提醒。
+
+## 从源码构建
+
+使用 JDK 17 和 Android SDK 36。可用 Android Studio 打开项目，也可以在仓库根目录运行 Gradle Wrapper。
+
+| 环境 | 调试包构建命令 |
+| --- | --- |
+| Windows | `.\gradlew.bat :app:assembleDebug` |
+| macOS / Linux | `./gradlew :app:assembleDebug` |
+
+生成的调试 APK 位于 `app/build/outputs/apk/debug/`。
+
+## 发布新版
+
+1. 在 [app/build.gradle.kts](app/build.gradle.kts) 中提升三段式的 `versionName`，并递增 `versionCode`。
+2. 用与已有正式包相同的应用 ID 和签名构建 release APK。
+3. 在 GitHub 创建正式 Release。以 `0.17.0` 为例，标签可写为 `v0.17.0`，APK 建议命名为 `JMapp-0.17.0.apk`。上传 APK 后将该 Release 发布为最新正式版本，应用就能在检查时识别到。
+
+手机上的安装提示以附带 APK 的最新正式 Release 为准。
+
+## 反馈与许可证
+
+遇到问题可在 [GitHub Issues](https://github.com/Li-Ta/JMapp/issues) 提交反馈，附上 JMapp 版本号、安卓版本和复现步骤即可。
+
+项目使用 [MIT 许可证](LICENSE)。第三方库的许可随项目提供，见 [JMComic-Api-Java 许可](app/src/main/assets/licenses/JMComic-Api-Java.txt)。

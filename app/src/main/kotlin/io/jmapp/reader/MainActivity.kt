@@ -2,9 +2,11 @@
 package io.jmapp.reader
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
@@ -56,6 +58,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,7 +96,8 @@ class MainActivity : ComponentActivity() {
         // https://developer.android.com/develop/ui/compose/system/setup-e2e
         enableEdgeToEdge()
         if (savedInstanceState == null) handleLaunch(intent)
-        val offline = (application as JMappApplication).offline
+        val app = application as JMappApplication
+        val offline = app.offline
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 offline.state.map { state -> state.queueRevision.takeIf { state.hasRunnable } }.distinctUntilChanged().collect {
@@ -101,7 +105,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        setContent { JMTheme { JMApp(window, readerModel, viewModel(), openDownloadRequests) } }
+        setContent { JMTheme { JMApp(window, readerModel, viewModel(), openDownloadRequests, app.updates) } }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -141,7 +145,13 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun JMApp(window: Window, model: ReaderViewModel, accountModel: AccountViewModel, openDownloadRequests: Int) {
+private fun JMApp(
+    window: Window,
+    model: ReaderViewModel,
+    accountModel: AccountViewModel,
+    openDownloadRequests: Int,
+    updates: AppUpdates,
+) {
     val destination by model.screen.collectAsStateWithLifecycle()
     val tab by model.tab.collectAsStateWithLifecycle()
     val recent by model.recent.collectAsStateWithLifecycle()
@@ -151,6 +161,7 @@ private fun JMApp(window: Window, model: ReaderViewModel, accountModel: AccountV
     var showReaderSettings by rememberSaveable { mutableStateOf(false) }
     val favoriteEditor by accountModel.favoriteEditor.collectAsStateWithLifecycle()
     val favorites by accountModel.favorites.collectAsStateWithLifecycle()
+    val updateState by updates.state.collectAsStateWithLifecycle()
     var authorizationTarget by rememberSaveable { mutableStateOf<String?>(null) }
     // https://developer.android.com/reference/androidx/activity/result/contract/ActivityResultContracts.OpenDocumentTree
     val downloadLocationPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -171,10 +182,20 @@ private fun JMApp(window: Window, model: ReaderViewModel, accountModel: AccountV
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         followNotificationsReady = model.followNotificationsEnabled()
+        updates.check()
     }
     val context = LocalContext.current
     val searchScroll = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
+    val openGitHubLink: (String) -> Unit = { url ->
+        // https://developer.android.com/training/package-visibility/use-cases#open-urls
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: ActivityNotFoundException) {
+            uiScope.launch { snackbar.showSnackbar("找不到可以打开 GitHub 链接的应用") }
+        }
+    }
     var showCache by rememberSaveable { mutableStateOf(false) }
     var showChapters by rememberSaveable { mutableStateOf(false) }
     var downloadComic by remember { mutableStateOf<ComicDetail?>(null) }
@@ -206,6 +227,9 @@ private fun JMApp(window: Window, model: ReaderViewModel, accountModel: AccountV
     }
     LaunchedEffect(openDownloadRequests) {
         if (openDownloadRequests > 0) model.showDownloads()
+    }
+    LaunchedEffect(destination, updateState.prompt) {
+        if (destination == Screen.Browse.About) updates.dismissPrompt()
     }
     // https://developer.android.com/develop/ui/views/layout/immersive
     DisposableEffect(window, reader != null && immersive) {
@@ -241,6 +265,7 @@ private fun JMApp(window: Window, model: ReaderViewModel, accountModel: AccountV
                     LayoutPicker(appearance.catalog, model::selectCatalogLayout)
                 })
                 Screen.Browse.Downloads -> AppBar("离线下载", onBack = model::goBack)
+                Screen.Browse.About -> AppBar("关于 JMapp", onBack = model::goBack)
                 is Screen.Browse.DownloadFolder -> AppBar(
                     screen.comic.title, "离线下载 · JM${screen.comic.id}", onBack = model::goBack,
                 )
@@ -315,6 +340,7 @@ private fun JMApp(window: Window, model: ReaderViewModel, accountModel: AccountV
                         onHistory = model::showHistory,
                         onDownloads = model::showDownloads,
                         onCache = { showCache = true },
+                        onAbout = model::showAbout,
                         onContinue = openProgress,
                         modifier = modifier,
                     )
@@ -340,6 +366,12 @@ private fun JMApp(window: Window, model: ReaderViewModel, accountModel: AccountV
                 )
             }
             Screen.Browse.History -> ContinueScreen(recent, openProgress, modifier)
+            Screen.Browse.About -> AboutScreen(
+                status = updateState.status,
+                onCheck = { updates.check(manual = true) },
+                onOpenLink = openGitHubLink,
+                modifier = modifier,
+            )
             Screen.Browse.Downloads -> {
                 val downloads by model.downloads.collectAsStateWithLifecycle()
                 val comicIds = remember(downloads.saved) { downloads.saved.map { it.key.comicId }.toSet() }
@@ -580,6 +612,17 @@ private fun JMApp(window: Window, model: ReaderViewModel, accountModel: AccountV
     }
     if (showReaderSettings && reader != null) {
         ReaderControlsDialog(appearance, model::setVolumeKeyScroll, model::setKeepReaderAwake) { showReaderSettings = false }
+    }
+    val update = updateState.prompt
+    if (update != null && destination == Screen.Browse.Main && !showCache && downloadComic == null && favoriteEditor == null) {
+        AppUpdateDialog(
+            release = update,
+            onDownload = {
+                updates.dismissPrompt()
+                openGitHubLink(update.downloadUrl)
+            },
+            onDismiss = updates::dismissPrompt,
+        )
     }
 }
 

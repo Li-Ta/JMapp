@@ -50,6 +50,7 @@ internal fun ProfileScreen(
     onHistory: () -> Unit,
     onDownloads: () -> Unit,
     onCache: () -> Unit,
+    onAbout: () -> Unit,
     onContinue: (ReadingProgress) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -72,6 +73,7 @@ internal fun ProfileScreen(
             item { ProfileLink(Symbol.History, "续读记录", onHistory) }
             item { ProfileLink(Symbol.Book, "离线下载", onDownloads) }
             item { ProfileLink(Symbol.Grid, "阅读缓存", onCache) }
+            item { ProfileLink(Symbol.Info, "关于 JMapp", onAbout) }
             if (latest != null) {
                 item { ResumeCard(latest) { onContinue(latest) } }
             }

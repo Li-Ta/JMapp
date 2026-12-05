@@ -80,7 +80,7 @@ internal fun JMTheme(content: @Composable () -> Unit) {
     )
 }
 
-internal enum class Symbol { Home, Grid, Calendar, Profile, Search, History, Book, Folder, Back, Forward, Clear, More }
+internal enum class Symbol { Home, Grid, Calendar, Profile, Search, History, Book, Folder, Back, Forward, Clear, More, Info }
 
 @Composable
 internal fun Glyph(
@@ -179,6 +179,11 @@ internal fun Glyph(
                     drawCircle(color, 1.6f, Offset(5f, 12f))
                     drawCircle(color, 1.6f, Offset(12f, 12f))
                     drawCircle(color, 1.6f, Offset(19f, 12f))
+                }
+                Symbol.Info -> {
+                    drawCircle(color, 8.5f, Offset(12f, 12f), style = stroke)
+                    drawCircle(color, 1f, Offset(12f, 8f))
+                    line(12f, 11.5f, 12f, 16f)
                 }
             }
         }
