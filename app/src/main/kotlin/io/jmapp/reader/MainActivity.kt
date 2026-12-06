@@ -231,6 +231,13 @@ private fun JMApp(
             else model.reauthorizeDownloadLocation(expected, tree)
         }
     }
+    // https://developer.android.com/training/data-storage/shared/documents-files
+    val exportReadingPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri?.let(model::exportReadingBackup)
+    }
+    val importReadingPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model::importReadingBackup)
+    }
     val reauthorizeDownload: (android.net.Uri) -> Unit = { tree ->
         authorizationTarget = tree.toString()
         downloadLocationPicker.launch(tree)
@@ -249,6 +256,7 @@ private fun JMApp(
     val searchScroll = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
     var showCache by rememberSaveable { mutableStateOf(false) }
+    var showReadingBackup by rememberSaveable { mutableStateOf(false) }
     var showChapters by rememberSaveable { mutableStateOf(false) }
     var downloadComic by remember { mutableStateOf<ComicDetail?>(null) }
     var favoriteUpdatesOnly by rememberSaveable { mutableStateOf(false) }
@@ -271,7 +279,7 @@ private fun JMApp(
         accountModel.favoriteMessages.collectLatest { snackbar.showSnackbar(it) }
     }
     LaunchedEffect(model, snackbar) {
-        model.downloadMessages.collectLatest {
+        model.messages.collectLatest {
             snackbar.currentSnackbarData?.dismiss()
             snackbar.showSnackbar(it)
         }
@@ -315,6 +323,14 @@ private fun JMApp(
                 Screen.Browse.Favorites -> AppBar("收藏", onBack = goBack, action = {
                     LayoutPicker(appearance.catalog, model::selectCatalogLayout)
                 })
+                Screen.Browse.FollowUpdates -> {
+                    val checking by model.checkingFollows.collectAsStateWithLifecycle()
+                    AppBar("追更总览", onBack = model::goBack, action = {
+                        TextButton(onClick = model::refreshFollowUpdates, enabled = !checking) {
+                            Text(if (checking) "检查中" else "刷新")
+                        }
+                    })
+                }
                 Screen.Browse.Downloads -> AppBar("离线下载", onBack = model::goBack)
                 Screen.Browse.About -> AppBar("关于 JMapp", onBack = model::goBack)
                 is Screen.Browse.DownloadFolder -> AppBar(
@@ -382,10 +398,13 @@ private fun JMApp(
                         latest = recent.firstOrNull(),
                         onSignIn = accountModel::signIn,
                         onSignOut = accountModel::signOut,
+                        onClearExpiredSession = accountModel::clearExpiredSession,
                         onCheckIn = accountModel::checkIn,
                         onRefreshDaily = accountModel::refreshDaily,
                         onFavorites = model::showFavorites,
+                        onFollowUpdates = model::showFollowUpdates,
                         onHistory = model::showHistory,
+                        onReadingBackup = { showReadingBackup = true },
                         onDownloads = model::showDownloads,
                         onCache = { showCache = true },
                         onAbout = model::showAbout,
@@ -414,6 +433,27 @@ private fun JMApp(
                 )
             }
             Screen.Browse.History -> ContinueScreen(recent, openProgress, modifier)
+            Screen.Browse.FollowUpdates -> {
+                val followed by model.followedComics.collectAsStateWithLifecycle(emptyList())
+                val checking by model.checkingFollows.collectAsStateWithLifecycle()
+                val adding by model.addingFollowDownloads.collectAsStateWithLifecycle()
+                val downloads by model.downloads.collectAsStateWithLifecycle()
+                val saved = remember(downloads.saved) { downloads.saved.mapTo(mutableSetOf(), OfflineChapter::key) }
+                val queued = remember(downloads.tasks) { downloads.tasks.mapTo(mutableSetOf(), DownloadTask::key) }
+                FollowUpdatesScreen(
+                    followed = followed,
+                    checking = checking,
+                    saved = saved,
+                    queued = queued,
+                    adding = adding,
+                    onRead = { comic, chapter -> model.showDetail(comic, openChapterId = chapter) },
+                    onDownload = { comic, chapter ->
+                        model.downloadFollowedChapter(comic, chapter)
+                        askDownloadNotifications()
+                    },
+                    modifier = modifier,
+                )
+            }
             Screen.Browse.About -> AboutScreen(
                 status = updateState.status,
                 download = updateDownload,
@@ -426,6 +466,7 @@ private fun JMApp(
             Screen.Browse.Downloads -> {
                 val downloads by model.downloads.collectAsStateWithLifecycle()
                 val order by model.offlineOrder.collectAsStateWithLifecycle(OfflineLibraryOrder.Title)
+                val filter by model.offlineFilter.collectAsStateWithLifecycle()
                 val comicIds = remember(downloads.saved) { downloads.saved.map { it.key.comicId }.toSet() }
                 DownloadsScreen(
                     state = downloads,
@@ -433,6 +474,8 @@ private fun JMApp(
                     recent = recent,
                     order = order,
                     onOrder = model::setOfflineOrder,
+                    filter = filter,
+                    onFilter = model::setOfflineFilter,
                     onFolder = model::showDownloadFolder,
                     onResume = model::resumeDownload,
                     onContinueDownload = model::continueDownload,
@@ -702,7 +745,24 @@ private fun JMApp(
     }
     val update = updateState.prompt
     val updateIdle = updateDownload == AppUpdateDownloadState.Idle || updateDownload is AppUpdateDownloadState.Failed
-    if (update != null && updateIdle && destination == Screen.Browse.Main && !showCache && downloadComic == null && favoriteEditor == null) {
+    if (showReadingBackup) {
+        val busy by model.readingBackupBusy.collectAsStateWithLifecycle()
+        ReadingBackupDialog(
+            busy = busy,
+            onExport = {
+                showReadingBackup = false
+                exportReadingPicker.launch("JMapp-阅读备份.json")
+            },
+            onImport = {
+                showReadingBackup = false
+                importReadingPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+            },
+            onClose = { showReadingBackup = false },
+        )
+    }
+    if (update != null && updateIdle && destination == Screen.Browse.Main && !showCache && !showReadingBackup &&
+        downloadComic == null && favoriteEditor == null
+    ) {
         AppUpdateDialog(
             release = update,
             onDownload = {

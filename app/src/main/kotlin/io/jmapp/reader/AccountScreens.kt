@@ -40,6 +40,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun ProfileScreen(
@@ -47,10 +49,13 @@ internal fun ProfileScreen(
     latest: ReadingProgress?,
     onSignIn: (String, String, Boolean) -> Unit,
     onSignOut: () -> Unit,
+    onClearExpiredSession: () -> Unit,
     onCheckIn: () -> Unit,
     onRefreshDaily: () -> Unit,
     onFavorites: () -> Unit,
+    onFollowUpdates: () -> Unit,
     onHistory: () -> Unit,
+    onReadingBackup: () -> Unit,
     onDownloads: () -> Unit,
     onCache: () -> Unit,
     onAbout: () -> Unit,
@@ -66,14 +71,16 @@ internal fun ProfileScreen(
             val account = state.account
             item {
                 if (account == null) {
-                    LoginForm(state.busy, state.message, onSignIn)
+                    LoginForm(state.busy, state.message, state.loginExpired, onSignIn)
                 } else {
                     ProfileCard(account, state.busy, state.message, onSignOut)
                 }
             }
-            item { ProfileCheckIn(state, onCheckIn, onRefreshDaily) }
+            item { ProfileCheckIn(state, onCheckIn, onRefreshDaily, onClearExpiredSession) }
             item { ProfileLink(Symbol.Book, "收藏", onFavorites) }
+            item { ProfileLink(Symbol.Calendar, "追更总览", onFollowUpdates) }
             item { ProfileLink(Symbol.History, "续读记录", onHistory) }
+            item { ProfileLink(Symbol.Book, "阅读备份", onReadingBackup) }
             item { ProfileLink(Symbol.Book, "离线下载", onDownloads) }
             item { ProfileLink(Symbol.Grid, "阅读缓存", onCache) }
             item { ProfileLink(Symbol.Info, "关于 JMapp", onAbout) }
@@ -82,6 +89,24 @@ internal fun ProfileScreen(
             }
         }
     }
+}
+
+@Composable
+internal fun ReadingBackupDialog(
+    busy: Boolean,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    onClose: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("阅读备份") },
+        text = {
+            Text(if (busy) "正在处理阅读备份" else "备份续读页码、已读章节和阅读设置。导入时会合并阅读记录并恢复备份中的设置。")
+        },
+        dismissButton = { TextButton(onClick = onImport, enabled = !busy) { Text("导入备份") } },
+        confirmButton = { TextButton(onClick = onExport, enabled = !busy) { Text("导出备份") } },
+    )
 }
 
 @Composable
@@ -123,7 +148,7 @@ internal fun ReaderCacheDialog(
 }
 
 @Composable
-private fun LoginForm(busy: Boolean, message: String?, onSignIn: (String, String, Boolean) -> Unit) {
+private fun LoginForm(busy: Boolean, message: String?, loginExpired: Boolean, onSignIn: (String, String, Boolean) -> Unit) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var keepSignedIn by remember { mutableStateOf(false) }
@@ -187,7 +212,11 @@ private fun LoginForm(busy: Boolean, message: String?, onSignIn: (String, String
             }
             if (message != null) Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             Button(onClick = submit, enabled = canSubmit, modifier = Modifier.fillMaxWidth()) {
-                Text(if (busy) "请稍候" else "登录")
+                Text(when {
+                    busy -> "请稍候"
+                    loginExpired -> "重新登录"
+                    else -> "登录"
+                })
             }
         }
     }
@@ -218,6 +247,10 @@ private fun ProfileCard(account: Account, busy: Boolean, message: String?, onSig
                         }
                 }
             }
+            Text(
+                if (account.keepSignedIn) "保持登录已启用" else "保持登录未启用",
+                style = MaterialTheme.typography.bodySmall,
+            )
             if (message != null) Text(message, style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = onSignOut, enabled = !busy, modifier = Modifier.align(Alignment.End)) {
                 Text("退出登录")
@@ -246,14 +279,16 @@ private fun ProfileCheckIn(
     state: AccountState,
     onCheckIn: () -> Unit,
     onRefresh: () -> Unit,
+    onClearExpiredSession: () -> Unit,
 ) {
     val daily = state.daily
-    val status = (daily as? LoadState.Ready)?.data
+    val status = (daily as? DailyCheckInState.Ready)?.status
+    val failure = daily as? DailyCheckInState.Failed
     val signedToday = status?.signedToday == true
     val canCheckIn = status != null && status.eventId > 0 && !signedToday
     val detail = when {
         state.account == null -> "登录后可签到"
-        daily is LoadState.Failed -> daily.message
+        failure != null -> failure.message
         status == null -> "正在更新签到状态"
         status.eventId <= 0 && !signedToday -> "当前没有签到活动"
         else -> "本期已签到 ${status.signedDays} 天"
@@ -276,13 +311,26 @@ private fun ProfileCheckIn(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                state.lastConfirmedCheckIn?.let { time ->
+                    Text(
+                        "最近确认 ${checkInTime.format(Instant.ofEpochMilli(time))}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
             when {
                 canCheckIn -> Button(onClick = onCheckIn, enabled = !state.busy) { Text("签到") }
-                status != null || daily is LoadState.Failed -> {
+                failure != null -> {
+                    val action = if (failure.action == CheckInAction.SignIn) onClearExpiredSession else onRefresh
+                    TextButton(onClick = action, enabled = !state.busy) { Text(failure.action.label) }
+                }
+                status != null -> {
                     TextButton(onClick = onRefresh, enabled = !state.busy) { Text("刷新状态") }
                 }
             }
         }
     }
 }
+
+private val checkInTime = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm").withZone(dailyCheckInZone)

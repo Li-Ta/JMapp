@@ -14,8 +14,8 @@ android {
         applicationId = "io.jmapp.reader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 30
-        versionName = "0.19.5"
+        versionCode = 31
+        versionName = "0.20.0"
     }
 
     buildTypes {
@@ -57,4 +57,11 @@ dependencies {
         // This decoder uses Java desktop image APIs. The Android module supplies its own.
         exclude(group = "io.github.darkxanter", module = "webp-imageio")
     }
+    // https://developer.android.com/training/testing/local-tests#dependencies
+    testImplementation(libs.junit)
+    testImplementation(libs.json.jvm)
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    dependsOn("testReleaseUnitTest")
 }

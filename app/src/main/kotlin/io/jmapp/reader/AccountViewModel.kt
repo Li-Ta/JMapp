@@ -6,11 +6,8 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
-import java.time.Duration
-import java.time.LocalDate
 import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -22,8 +19,10 @@ import kotlinx.coroutines.launch
 internal data class AccountState(
     val account: Account? = null,
     val busy: Boolean = true,
-    val daily: LoadState<DailyStatus>? = null,
+    val daily: DailyCheckInState? = null,
+    val lastConfirmedCheckIn: Long? = null,
     val message: String? = null,
+    val loginExpired: Boolean = false,
 )
 
 internal class AccountViewModel(application: Application) : AndroidViewModel(application) {
@@ -47,7 +46,11 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
             try {
                 val account = source.restore()
                 if (account != null) restoreFavoriteView(account)
-                _state.value = AccountState(account = account, busy = false)
+                _state.value = AccountState(
+                    account = account,
+                    busy = false,
+                    lastConfirmedCheckIn = account?.let { library.lastConfirmedCheckIn(it.id) },
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -61,17 +64,20 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
         operation(fail = { e -> _state.update { it.copy(message = e.sourceMessage()) } }) {
             val account = source.signIn(username.trim(), password, keepSignedIn)
             restoreFavoriteView(account)
-            _state.update { it.copy(account = account, daily = null) }
+            val lastConfirmed = library.lastConfirmedCheckIn(account.id)
+            _state.update { it.copy(account = account, daily = null, lastConfirmedCheckIn = lastConfirmed, loginExpired = false) }
         }
     }
 
-    fun signOut() {
+    fun signOut() = endSession(revokeRemote = true)
+
+    fun clearExpiredSession() = endSession(revokeRemote = false)
+
+    private fun endSession(revokeRemote: Boolean) {
         if (_state.value.account == null) return
-        operation(fail = { _state.update { it.copy(message = "退出登录失败，请重试") } }) {
-            source.signOut()
-            _favorites.value = FavoritesState()
-            _favoriteEditor.value = null
-            _state.value = AccountState(busy = false)
+        val message = if (revokeRemote) "退出登录失败，请重试" else "暂时无法清除旧会话，请重试"
+        operation(fail = { _state.update { it.copy(message = message) } }) {
+            clearAccount(revokeRemote)
         }
     }
 
@@ -79,29 +85,25 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
         fetchDaily(source::status)
     }
 
-    suspend fun refreshDailyWhileVisible(accountId: String) {
-        var refreshedOn: LocalDate? = null
-        while (true) {
-            var now = ZonedDateTime.now(dailyCheckInZone)
-            if (refreshedOn != now.toLocalDate()) {
-                state.first { !it.busy || it.account?.id != accountId }
-                val current = state.value
-                if (current.account?.id != accountId) return
-                if (current.busy) continue
-                now = ZonedDateTime.now(dailyCheckInZone)
-                refreshedOn = now.toLocalDate()
-                refreshDaily()
-            }
+    suspend fun refreshDailyWhileVisible(accountId: String) = refreshOnCheckInDateChange {
+        refreshDailyWhenIdle(accountId)
+    }
 
-            val nextMidnight = now.toLocalDate().plusDays(1).atStartOfDay(dailyCheckInZone)
-            // Check the wall clock periodically in case the device time changes while the page is open.
-            // https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/delay.html
-            delay(Duration.between(now, nextMidnight).toMillis().coerceIn(1L, 60_000L))
+    private suspend fun refreshDailyWhenIdle(accountId: String): ZonedDateTime? {
+        while (true) {
+            state.first { !it.busy || it.account?.id != accountId }
+            val current = state.value
+            if (current.account?.id != accountId) return null
+            if (!current.busy) {
+                val now = ZonedDateTime.now(dailyCheckInZone)
+                refreshDaily()
+                return now
+            }
         }
     }
 
     fun checkIn() {
-        val daily = (_state.value.daily as? LoadState.Ready)?.data ?: return
+        val daily = (_state.value.daily as? DailyCheckInState.Ready)?.status ?: return
         if (daily.eventId > 0 && daily.signedToday != true) fetchDaily(source::checkIn)
     }
 
@@ -355,23 +357,43 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
     }
 
     private fun fetchDaily(load: suspend () -> DailyStatus) {
-        if (_state.value.account == null) return
+        val accountId = _state.value.account?.id ?: return
         operation(fail = { error ->
-            handleAccountError(error) { message -> _state.update { it.copy(daily = LoadState.Failed(message)) } }
+            handleAccountError(error) { message ->
+                _state.update { it.copy(daily = DailyCheckInState.Failed(message, checkInAction(error))) }
+            }
         }) {
-            _state.update { it.copy(daily = LoadState.Loading) }
+            _state.update { it.copy(daily = DailyCheckInState.Loading) }
             val daily = load()
-            _state.update { it.copy(daily = LoadState.Ready(daily)) }
+            val confirmedAt = System.currentTimeMillis().takeIf { daily.signedToday == true }
+            _state.update {
+                it.copy(daily = DailyCheckInState.Ready(daily), lastConfirmedCheckIn = confirmedAt ?: it.lastConfirmedCheckIn)
+            }
+            if (confirmedAt != null) {
+                try {
+                    library.saveConfirmedCheckIn(accountId, confirmedAt)
+                } catch (_: IOException) {
+                    Log.w("JMapp", "Could not save the last check-in confirmation")
+                }
+            }
         }
+    }
+
+    private suspend fun clearAccount(revokeRemote: Boolean) {
+        source.signOut(revokeRemote)
+        _favorites.value = FavoritesState()
+        _favoriteEditor.value = null
+        _state.value = AccountState(
+            busy = false,
+            message = "登录会话已过期，请重新登录".takeUnless { revokeRemote },
+            loginExpired = !revokeRemote,
+        )
     }
 
     private suspend fun handleAccountError(error: Exception, show: (String) -> Unit) {
         if (error.requiresLogin()) {
             try {
-                source.signOut(revokeRemote = false)
-                _favorites.value = FavoritesState()
-                _favoriteEditor.value = null
-                _state.value = AccountState(busy = false, message = "登录会话已过期，请重新登录")
+                clearAccount(revokeRemote = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

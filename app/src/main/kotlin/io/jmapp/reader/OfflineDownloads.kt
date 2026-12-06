@@ -95,6 +95,20 @@ internal enum class OfflineLibraryOrder(val title: String) {
     Title("书名"), Downloaded("最近下载"), Read("最近阅读"),
 }
 
+internal data class OfflineLibraryFilter(val query: String = "", val unreadOnly: Boolean = false) {
+    fun apply(books: List<OfflineComic>, reading: Map<String, ComicReading>): List<OfflineComic> {
+        val text = query.trim()
+        if (text.isEmpty() && !unreadOnly) return books
+        val id = if (text.startsWith("JM", ignoreCase = true)) text.drop(2).trim() else text
+        return books.filter { book ->
+            val comic = book.comic.summary
+            (comic.title.contains(text, ignoreCase = true) || comic.author.contains(text, ignoreCase = true) ||
+                id.isNotEmpty() && comic.id.contains(id)) &&
+                (!unreadOnly || book.unreadCount(reading[comic.id] ?: ComicReading(comic.id)) > 0)
+        }
+    }
+}
+
 internal fun List<OfflineChapter>.groupByComic(): List<OfflineComic> =
     // Each comic uses the catalog snapshot from its most recent download.
     groupBy { it.key.comicId }.values

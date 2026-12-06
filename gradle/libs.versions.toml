@@ -9,6 +9,8 @@ lifecycle = "2.9.4"
 datastore = "1.2.0"
 coil = "3.3.0"
 jmcomic = "v1.1.13"
+junit = "4.13.2"
+json-jvm = "20250517"
 
 [libraries]
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
@@ -22,6 +24,8 @@ datastore-preferences = { module = "androidx.datastore:datastore-preferences", v
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 coil-network = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
 jmcomic-android = { module = "io.github.jukomu:jmcomic-android-support", version.ref = "jmcomic" }
+junit = { module = "junit:junit", version.ref = "junit" }
+json-jvm = { module = "org.json:json", version.ref = "json-jvm" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

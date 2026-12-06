@@ -36,6 +36,7 @@ internal sealed interface Screen {
         data class Search(val returnTo: SearchReturn? = null) : Browse
         data object History : Browse
         data object Favorites : Browse
+        data object FollowUpdates : Browse
         data object Downloads : Browse
         data class DownloadFolder(val comic: ComicSummary) : Browse
         data object About : Browse
@@ -106,13 +107,22 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     val canPrefetchChapter = app.downloadNetwork.allowsPrefetch
     private val library = LibraryPreferences(application)
     val offlineOrder = library.offlineOrder.distinctUntilChanged()
+    private val _offlineFilter = MutableStateFlow(OfflineLibraryFilter())
+    val offlineFilter = _offlineFilter.asStateFlow()
     private val history = ReadingHistory(application)
-    private val _downloadMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val downloadMessages = _downloadMessages.asSharedFlow()
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages = _messages.asSharedFlow()
     val followedComics = app.follows.comics
+    private val _checkingFollows = MutableStateFlow(false)
+    val checkingFollows = _checkingFollows.asStateFlow()
+    private val _addingFollowDownloads = MutableStateFlow<Set<OfflineKey>>(emptySet())
+    val addingFollowDownloads = _addingFollowDownloads.asStateFlow()
     private val _readerScroll = MutableSharedFlow<Int>(extraBufferCapacity = 4)
     val readerScroll = _readerScroll.asSharedFlow()
     private val appearanceStore = AppearanceStore(application)
+    private val readingBackup = ReadingBackup(application.contentResolver, history, appearanceStore)
+    private val _readingBackupBusy = MutableStateFlow(false)
+    val readingBackupBusy = _readingBackupBusy.asStateFlow()
     val appearance = appearanceStore.states.stateIn(viewModelScope, SharingStarted.Eagerly, Appearance())
     val recent = history.records.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val _comicReading = MutableStateFlow(ComicReading())
@@ -176,6 +186,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     }
     fun showHistory() { _screen.value = Screen.Browse.History }
     fun showFavorites() { _screen.value = Screen.Browse.Favorites }
+    fun showFollowUpdates() { _screen.value = Screen.Browse.FollowUpdates }
     fun showAbout() { _screen.value = Screen.Browse.About }
     fun showDownloads() {
         _screen.value = Screen.Browse.Downloads
@@ -196,24 +207,25 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
             } catch (_: Exception) {
                 "暂时无法加入补下载队列，请重试"
             }
-            _downloadMessages.emit(message)
+            _messages.emit(message)
         }
     }
     fun enqueueDownloads(requests: List<ChapterDownloadRequest>) {
         if (requests.isEmpty()) return
         viewModelScope.launch {
-            val message = try {
-                val added = offline.enqueue(requests)
-                if (added > 0) "已加入 $added 章下载" else "所选章节已下载或已在队列中"
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: SourceException) {
-                error.message.orEmpty()
-            } catch (_: Exception) {
-                "暂时无法加入下载队列，请检查手机存储空间后重试"
-            }
-            _downloadMessages.emit(message)
+            _messages.emit(enqueueMessage(requests))
         }
+    }
+
+    private suspend fun enqueueMessage(requests: List<ChapterDownloadRequest>): String = try {
+        val added = offline.enqueue(requests)
+        if (added > 0) "已加入 $added 章下载" else "所选章节已下载或已在队列中"
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: SourceException) {
+        error.message.orEmpty()
+    } catch (_: Exception) {
+        "暂时无法加入下载队列，请检查手机存储空间后重试"
     }
     fun setDownloadWifiOnly(enabled: Boolean) = offline.setWifiOnly(enabled)
     fun allowMobileDownloads(keys: Set<OfflineKey>) = offline.allowMobile(keys)
@@ -243,7 +255,70 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                _downloadMessages.emit("暂时无法保存追更设置")
+                _messages.emit("暂时无法保存追更设置")
+            }
+        }
+    }
+
+    fun refreshFollowUpdates() {
+        if (_checkingFollows.value) return
+        _checkingFollows.value = true
+        viewModelScope.launch {
+            try {
+                val retry = app.follows.check()
+                if (retry) _messages.emit("部分漫画暂时无法检查，请重试")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                _messages.emit("暂时无法检查追更，请重试")
+            } finally {
+                _checkingFollows.value = false
+            }
+        }
+    }
+
+    fun downloadFollowedChapter(comicId: String, chapterId: String) {
+        val key = OfflineKey(comicId, chapterId)
+        if (key in _addingFollowDownloads.value) return
+        _addingFollowDownloads.update { it + key }
+        viewModelScope.launch {
+            try {
+                val comic = source.updatedDetail(comicId)
+                val message = when {
+                    comic.needsPurchase -> "购买这部漫画后可下载"
+                    comic.chapters.none { it.id == chapterId } -> "目录已更新，请刷新追更总览"
+                    else -> enqueueMessage(listOf(ChapterDownloadRequest(comic, setOf(chapterId))))
+                }
+                _messages.emit(message)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _messages.emit(error.sourceMessage())
+            } finally {
+                _addingFollowDownloads.update { it - key }
+            }
+        }
+    }
+
+    fun exportReadingBackup(uri: Uri) = runReadingBackup("已导出") { readingBackup.export(uri) }
+
+    fun importReadingBackup(uri: Uri) = runReadingBackup("已导入") { readingBackup.restore(uri) }
+
+    private fun runReadingBackup(success: String, work: suspend () -> Int) {
+        if (_readingBackupBusy.value) return
+        _readingBackupBusy.value = true
+        viewModelScope.launch {
+            try {
+                val books = afterReadingWrites(work)
+                _messages.emit(if (books > 0) "$success $books 部漫画的阅读记录和阅读设置" else "$success 阅读设置")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: SourceException) {
+                _messages.emit(error.message.orEmpty())
+            } catch (_: Exception) {
+                _messages.emit("暂时无法读取或保存阅读备份，请检查文件后重试")
+            } finally {
+                _readingBackupBusy.value = false
             }
         }
     }
@@ -422,12 +497,14 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
 
     fun clearSearchHistory() = updateSearchHistory(library::clearSearches)
 
+    fun setOfflineFilter(filter: OfflineLibraryFilter) { _offlineFilter.value = filter }
+
     fun setOfflineOrder(order: OfflineLibraryOrder) {
         viewModelScope.launch {
             try {
                 library.setOfflineOrder(order)
             } catch (_: IOException) {
-                _downloadMessages.tryEmit("暂时无法保存离线库排序")
+                _messages.tryEmit("暂时无法保存离线库排序")
             }
         }
     }
@@ -667,10 +744,12 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    private suspend fun readSavedComic(id: String): ComicReading {
-        // A quick return to the same comic must see any marks that are still being saved.
-        val result = CompletableDeferred<Result<ComicReading>>()
-        readingOperations.send { result.complete(runCatching { history.readComic(id) }) }
+    private suspend fun readSavedComic(id: String): ComicReading = afterReadingWrites { history.readComic(id) }
+
+    // Resume and backup reads both need to see the chapter marks already queued for writing.
+    private suspend fun <T> afterReadingWrites(work: suspend () -> T): T {
+        val result = CompletableDeferred<Result<T>>()
+        readingOperations.send { result.complete(runCatching { work() }) }
         return result.await().getOrThrow()
     }
 
@@ -703,7 +782,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                 detailJob?.cancel()
                 _screen.value = Screen.Browse.Main
             }
-            Screen.Browse.History, Screen.Browse.Favorites, Screen.Browse.About -> _screen.value = Screen.Browse.Main
+            Screen.Browse.History, Screen.Browse.Favorites, Screen.Browse.FollowUpdates, Screen.Browse.About ->
+                _screen.value = Screen.Browse.Main
             Screen.Browse.Main -> Unit
         }
     }

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -102,6 +103,12 @@ internal class LibraryPreferences(context: Context) {
         }
     }
 
+    suspend fun lastConfirmedCheckIn(accountId: String): Long? = data.first()[checkInKey(accountId)]
+
+    suspend fun saveConfirmedCheckIn(accountId: String, confirmedAt: Long) {
+        store.edit { it[checkInKey(accountId)] = confirmedAt }
+    }
+
     suspend fun setCacheLimit(mib: Int) {
         require(mib in readerCacheLimits)
         store.edit { it[cacheLimitKey] = mib }
@@ -143,6 +150,7 @@ internal class LibraryPreferences(context: Context) {
 
     private fun folderKey(accountId: String) = intPreferencesKey("favorite_folder_$accountId")
     private fun orderKey(accountId: String) = stringPreferencesKey("favorite_order_$accountId")
+    private fun checkInKey(accountId: String) = longPreferencesKey("check_in_confirmed_$accountId")
 
     private fun decodeSearches(raw: String?): List<SearchTerm> {
         val entries = raw?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return emptyList()

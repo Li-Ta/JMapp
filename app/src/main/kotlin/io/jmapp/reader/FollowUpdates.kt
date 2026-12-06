@@ -41,7 +41,22 @@ internal data class FollowedComic(
     val title: String,
     val token: String,
     val seen: Set<String>,
+    val updates: List<FollowedChapterUpdate> = emptyList(),
 )
+
+internal data class FollowedChapterUpdate(val chapter: Chapter, val discoveredAt: Long)
+
+private const val FOLLOW_HISTORY_LIMIT = 30
+
+internal fun FollowedComic.recordChapters(comic: ComicDetail, now: Long): FollowedComic {
+    val newChapters = comic.chapters.filterNot { it.id in seen }.distinctBy(Chapter::id)
+    if (newChapters.isEmpty()) return this
+    val recent = if (seen.isEmpty()) updates else {
+        (newChapters.asReversed().map { FollowedChapterUpdate(it, now) } + updates)
+            .distinctBy { it.chapter.id }.take(FOLLOW_HISTORY_LIMIT)
+    }
+    return copy(title = comic.summary.title, seen = seen + newChapters.map(Chapter::id), updates = recent)
+}
 
 private val Context.followPreferences by preferencesDataStore(name = "follow_updates")
 private val followsKey = stringPreferencesKey("comics")
@@ -87,26 +102,22 @@ internal class FollowUpdates(
     suspend fun check(ids: Set<String>? = null): Boolean = checks.withLock {
         var retry = false
         for (entry in comics.first().filter { ids == null || it.id in ids }) {
-            if (entry.seen.isNotEmpty() && !notificationsEnabled()) continue
             try {
                 val comic = loadComic(entry.id)
                 if (comic.chapters.isEmpty()) continue
                 changes.withLock applyUpdate@ {
                     val current = comics.first().firstOrNull { it.id == entry.id && it.token == entry.token }
                         ?: return@applyUpdate
-                    val newChapters = comic.chapters.filterNot { it.id in current.seen }
-                    if (newChapters.isEmpty()) return@applyUpdate
-                    if (current.seen.isNotEmpty()) {
-                        if (!notificationsEnabled()) return@applyUpdate
-                        notifyUpdate(comic.summary, newChapters)
-                    }
+                    val updated = current.recordChapters(comic, System.currentTimeMillis())
+                    if (updated === current) return@applyUpdate
                     store.edit { preferences ->
                         preferences[followsKey] = encode(decode(preferences[followsKey]).map {
-                            if (it.token == current.token) it.copy(
-                                title = comic.summary.title,
-                                seen = it.seen + newChapters.map(Chapter::id),
-                            ) else it
+                            if (it.token == current.token) updated else it
                         })
+                    }
+                    if (current.seen.isNotEmpty() && notificationsEnabled()) {
+                        val newChapters = comic.chapters.filterNot { it.id in current.seen }.distinctBy(Chapter::id)
+                        notifyUpdate(comic.summary, newChapters)
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -166,9 +177,17 @@ internal class FollowUpdates(
         List(source.length()) { index ->
             val item = source.getJSONObject(index)
             val chapters = item.getJSONArray("seen")
+            val recent = item.optJSONArray("updates")
+            val updates = (0 until minOf(recent?.length() ?: 0, FOLLOW_HISTORY_LIMIT)).mapNotNull { index ->
+                val update = recent?.optJSONObject(index) ?: return@mapNotNull null
+                val id = update.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val time = update.optLong("discoveredAt").takeIf { it > 0 } ?: return@mapNotNull null
+                FollowedChapterUpdate(Chapter(id, update.optString("title").ifBlank { "JM$id" }), time)
+            }
             FollowedComic(
                 item.getString("id"), item.getString("title"), item.getString("token"),
                 (0 until chapters.length()).mapTo(mutableSetOf(), chapters::getString),
+                updates,
             )
         }
     }.getOrDefault(emptyList())
@@ -176,7 +195,13 @@ internal class FollowUpdates(
     private fun encode(items: Collection<FollowedComic>): String = JSONArray().apply {
         for (entry in items) {
             put(JSONObject().put("id", entry.id).put("title", entry.title).put("token", entry.token)
-                .put("seen", JSONArray(entry.seen.toList())))
+                .put("seen", JSONArray(entry.seen.toList()))
+                .put("updates", JSONArray().apply {
+                    for (update in entry.updates) {
+                        put(JSONObject().put("id", update.chapter.id).put("title", update.chapter.title)
+                            .put("discoveredAt", update.discoveredAt))
+                    }
+                }))
         }
     }.toString()
 

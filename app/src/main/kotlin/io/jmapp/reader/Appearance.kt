@@ -29,12 +29,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 internal enum class CatalogLayout(val title: String) {
@@ -64,11 +66,15 @@ internal data class Appearance(
     val keepReaderAwake: Boolean = false,
 )
 
+internal data class ReadingAppearanceSnapshot(val defaults: Appearance, val books: Map<String, ReaderPreferences>)
+
 private val Context.appearancePreferences by preferencesDataStore(name = "appearance")
 private val catalogLayoutKey = stringPreferencesKey("catalog_layout")
 private val narrowReaderKey = booleanPreferencesKey("narrow_reader")
 private val volumeKeyScrollKey = booleanPreferencesKey("reader_volume_key_scroll")
 private val keepReaderAwakeKey = booleanPreferencesKey("reader_keep_awake")
+private const val READER_WIDTH_PREFIX = "reader_width_"
+private const val READER_MODE_PREFIX = "reader_mode_"
 
 internal class AppearanceStore(context: Context) {
     private val preferences = context.applicationContext.appearancePreferences
@@ -76,26 +82,40 @@ internal class AppearanceStore(context: Context) {
         if (error is IOException) emit(emptyPreferences()) else throw error
     }
 
-    val states = data
-        .map { values ->
-            Appearance(
-                catalog = CatalogLayout.entries.firstOrNull { it.name == values[catalogLayoutKey] } ?: CatalogLayout.Compact,
-                defaultReaderWidth = if (values[narrowReaderKey] == true) ReaderWidth.Narrow else ReaderWidth.Full,
-                volumeKeyScroll = values[volumeKeyScrollKey] ?: true,
-                keepReaderAwake = values[keepReaderAwakeKey] ?: false,
-            )
+    val states = data.map(::readAppearance)
+
+    suspend fun snapshot(): ReadingAppearanceSnapshot {
+        val values = preferences.data.first()
+        val ids = values.asMap().keys.mapNotNull { key ->
+            when {
+                key.name.startsWith(READER_WIDTH_PREFIX) -> key.name.removePrefix(READER_WIDTH_PREFIX)
+                key.name.startsWith(READER_MODE_PREFIX) -> key.name.removePrefix(READER_MODE_PREFIX)
+                else -> null
+            }?.takeIf(String::isNotBlank)
+        }.toSet()
+        return ReadingAppearanceSnapshot(readAppearance(values), ids.associateWith { readReaderPreferences(values, it) })
+    }
+
+    suspend fun restore(snapshot: ReadingAppearanceSnapshot) {
+        preferences.edit { values ->
+            val defaults = snapshot.defaults
+            values[catalogLayoutKey] = defaults.catalog.name
+            values[narrowReaderKey] = defaults.defaultReaderWidth == ReaderWidth.Narrow
+            values[volumeKeyScrollKey] = defaults.volumeKeyScroll
+            values[keepReaderAwakeKey] = defaults.keepReaderAwake
+            for ((id, book) in snapshot.books) {
+                val width = readerWidthKey(id)
+                if (book.width == null) values.remove(width) else values[width] = book.width.name
+                values[readerModeKey(id)] = book.mode.name
+            }
         }
+    }
 
     suspend fun selectCatalog(layout: CatalogLayout) {
         preferences.edit { it[catalogLayoutKey] = layout.name }
     }
 
-    fun readerPreferences(comicId: String) = data.map { values ->
-        ReaderPreferences(
-            width = ReaderWidth.entries.firstOrNull { it.name == values[readerWidthKey(comicId)] },
-            mode = ReaderMode.entries.firstOrNull { it.name == values[readerModeKey(comicId)] } ?: ReaderMode.Vertical,
-        )
-    }
+    fun readerPreferences(comicId: String) = data.map { readReaderPreferences(it, comicId) }
 
     suspend fun setReaderWidth(comicId: String, width: ReaderWidth?) {
         val key = readerWidthKey(comicId)
@@ -116,8 +136,20 @@ internal class AppearanceStore(context: Context) {
         preferences.edit { it[keepReaderAwakeKey] = enabled }
     }
 
-    private fun readerWidthKey(comicId: String) = stringPreferencesKey("reader_width_$comicId")
-    private fun readerModeKey(comicId: String) = stringPreferencesKey("reader_mode_$comicId")
+    private fun readAppearance(values: Preferences) = Appearance(
+        catalog = CatalogLayout.entries.firstOrNull { it.name == values[catalogLayoutKey] } ?: CatalogLayout.Compact,
+        defaultReaderWidth = if (values[narrowReaderKey] == true) ReaderWidth.Narrow else ReaderWidth.Full,
+        volumeKeyScroll = values[volumeKeyScrollKey] ?: true,
+        keepReaderAwake = values[keepReaderAwakeKey] ?: false,
+    )
+
+    private fun readReaderPreferences(values: Preferences, comicId: String) = ReaderPreferences(
+        width = ReaderWidth.entries.firstOrNull { it.name == values[readerWidthKey(comicId)] },
+        mode = ReaderMode.entries.firstOrNull { it.name == values[readerModeKey(comicId)] } ?: ReaderMode.Vertical,
+    )
+
+    private fun readerWidthKey(comicId: String) = stringPreferencesKey("$READER_WIDTH_PREFIX$comicId")
+    private fun readerModeKey(comicId: String) = stringPreferencesKey("$READER_MODE_PREFIX$comicId")
 }
 
 @Composable

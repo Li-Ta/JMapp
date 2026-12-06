@@ -17,7 +17,6 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.KeyStore
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -25,7 +24,6 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,11 +40,8 @@ internal data class Account(
     val username: String,
     val displayName: String,
     val level: String,
+    val keepSignedIn: Boolean = false,
 )
-
-internal data class DailyStatus(val eventId: Int, val signedToday: Boolean?, val signedDays: Int)
-
-internal val dailyCheckInZone: ZoneId = ZoneId.of("Asia/Shanghai")
 
 internal class SessionExpired(cause: Throwable? = null) : SourceException("登录会话已过期，请重新登录", cause)
 
@@ -62,7 +57,9 @@ private data class AccountSession(
     val host: String,
     val cookies: List<Cookie>,
     val rememberedLogin: RememberedLogin? = null,
-)
+) {
+    fun profile() = account.copy(keepSignedIn = rememberedLogin != null)
+}
 
 internal class AccountSource(context: Context) {
     private class ActiveSession(var saved: AccountSession, var cookies: SessionCookies) {
@@ -78,7 +75,7 @@ internal class AccountSource(context: Context) {
     @Volatile private var favoriteOrder: FavoriteOrder? = null
 
     suspend fun restore(): Account? = withContext(Dispatchers.IO) {
-        lock.withLock { activeSession()?.saved?.account }
+        lock.withLock { activeSession()?.saved?.profile() }
     }
 
     suspend fun signIn(username: String, password: String, keepSignedIn: Boolean): Account = withContext(Dispatchers.IO) {
@@ -90,7 +87,7 @@ internal class AccountSource(context: Context) {
                 authenticated
             }
             installSession(saved)
-            saved.account
+            saved.profile()
         }
     }
 
@@ -205,33 +202,9 @@ internal class AccountSource(context: Context) {
     // Always use the account ID from the authenticated session and confirm the result on the server.
     // https://jmcomic-api-java.readthedocs.io/zh-cn/latest/features/user-checkin/#_5
     suspend fun checkIn(): DailyStatus = withContext(Dispatchers.IO) {
-        val before = dailyStatus()
-        if (before.signedToday == true || before.eventId <= 0) return@withContext before
-
-        val submissionFailure = try {
-            accountRequest { it.api.doDailyCheckin(it.account.id, before.eventId.toString()) }
-            null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (e.requiresLogin()) throw e
-            e
-        }
-
-        // The calendar can lag behind the POST, even when the POST times out after recording a check-in.
-        for (waitMillis in listOf(0L, 1_000L, 2_000L, 4_000L)) {
-            delay(waitMillis)
-            val refreshed = try {
-                dailyStatus()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (e.requiresLogin()) throw e
-                null
-            }
-            if (refreshed?.signedToday == true) return@withContext refreshed
-        }
-        throw submissionFailure ?: SourceException("签到已提交，服务暂未确认结果，请刷新状态")
+        submitAndConfirmCheckIn(::dailyStatus, submit = { eventId ->
+            accountRequest { it.api.doDailyCheckin(it.account.id, eventId.toString()) }
+        })
     }
 
     suspend fun signOut(revokeRemote: Boolean = true): Unit = withContext(Dispatchers.IO) {
@@ -255,25 +228,15 @@ internal class AccountSource(context: Context) {
     private suspend fun <T> accountRequest(load: (AccountConnection) -> T): T =
         requestWithSession(openConnection() ?: throw SessionExpired(), load)
 
-    private suspend fun <T> requestWithSession(connection: AccountConnection, load: (AccountConnection) -> T): T {
-        try {
-            return load(connection)
-        } catch (error: Exception) {
-            if (error is CancellationException || !error.requiresLogin()) throw error
-            val refreshed = lock.withLock {
-                val session = active ?: throw SessionExpired(error)
-                if (session !== connection.session) throw CancellationException("JM account changed")
-                // Another request may have already renewed this session while this request was in flight.
-                if (session.client === connection.api && !renewSession(session)) throw SessionExpired(error)
-                connectionFor(session)
-            }
-            return try {
-                load(refreshed)
-            } catch (retryError: Exception) {
-                if (retryError is CancellationException || !retryError.requiresLogin()) throw retryError
-                throw SourceException("JM 暂时无法确认登录状态，请稍后重试")
-            }
-        }
+    private suspend fun <T> requestWithSession(connection: AccountConnection, load: (AccountConnection) -> T): T =
+        requestWithSessionRecovery(connection, recover = ::recoverConnection, request = load)
+
+    private suspend fun recoverConnection(connection: AccountConnection, error: Exception): AccountConnection = lock.withLock {
+        val session = active ?: throw SessionExpired(error)
+        if (session !== connection.session) throw CancellationException("JM account changed")
+        // Another request may have already renewed this session while this request was in flight.
+        if (session.client === connection.api && !renewSession(session)) throw SessionExpired(error)
+        connectionFor(session)
     }
 
     private suspend fun openConnection(): AccountConnection? = lock.withLock {
@@ -392,9 +355,8 @@ private fun sessionUrl(host: String): HttpUrl? = "https://$host/".toHttpUrlOrNul
 
 private fun Cookie.belongsTo(host: String): Boolean = host == domain || (!hostOnly && host.endsWith(".$domain"))
 
-private fun Collection<Cookie>.validFor(host: String): List<Cookie> {
+internal fun Collection<Cookie>.validForSession(host: String, now: Long = System.currentTimeMillis()): List<Cookie> {
     if (sessionUrl(host) == null) return emptyList()
-    val now = System.currentTimeMillis()
     return filter { it.expiresAt > now && it.belongsTo(host) }
 }
 
@@ -428,7 +390,7 @@ private class SessionCookies(
     }
 
     @Synchronized
-    fun forHost(host: String): List<Cookie> = stored.values.validFor(host)
+    fun forHost(host: String): List<Cookie> = stored.values.validForSession(host)
 
     @Synchronized
     fun stopSavingAfter(commit: () -> Unit) {
@@ -512,7 +474,7 @@ private class SessionVault(context: Context) {
         val url = sessionUrl(host) ?: return null
         val headers = data.getJSONArray("cookies")
         val cookies = (0 until headers.length())
-            .mapNotNull { index -> Cookie.parse(url, headers.getString(index)) }.validFor(host)
+            .mapNotNull { index -> Cookie.parse(url, headers.getString(index)) }.validForSession(host)
         val rememberedLogin = data.optJSONObject("rememberedLogin")?.let { login ->
             val username = login.optString("username")
             val password = login.optString("password")

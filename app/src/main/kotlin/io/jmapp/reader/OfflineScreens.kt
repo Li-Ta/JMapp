@@ -25,6 +25,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -178,6 +179,8 @@ internal fun DownloadsScreen(
     recent: List<ReadingProgress>,
     order: OfflineLibraryOrder,
     onOrder: (OfflineLibraryOrder) -> Unit,
+    filter: OfflineLibraryFilter,
+    onFilter: (OfflineLibraryFilter) -> Unit,
     onFolder: (ComicSummary) -> Unit,
     onResume: (ComicSummary) -> Unit,
     onContinueDownload: (DownloadTask) -> Unit,
@@ -221,6 +224,7 @@ internal fun DownloadsScreen(
             }
         }
     }
+    val visibleFolders = remember(folders, reading, filter) { filter.apply(folders, reading) }
     val copiesByComic = remember(state.copies) { state.copies.groupBy { it.key.comicId } }
     val size = remember(state.copies, context) { Formatter.formatFileSize(context, state.copies.sumOf { it.storageBytes }) }
     val grouped = remember(state.tasks) { state.tasks.groupBy { it.key.comicId } }
@@ -396,15 +400,34 @@ internal fun DownloadsScreen(
                 item { StatusPanel("可以在漫画详情里选择要下载的章节") }
             }
             if (folders.isNotEmpty()) {
+                item(key = "offline-library-search") {
+                    OutlinedTextField(
+                        value = filter.query,
+                        onValueChange = { onFilter(filter.copy(query = it)) },
+                        label = { Text("搜索离线漫画") },
+                        placeholder = { Text("书名、作者或 JM 编号") },
+                        trailingIcon = if (filter.query.isNotEmpty()) {
+                            { TextButton(onClick = { onFilter(filter.copy(query = "")) }) { Text("清除") } }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 item(key = "offline-library-order", contentType = "library-order") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = filter.unreadOnly,
+                            onClick = { onFilter(filter.copy(unreadOnly = !filter.unreadOnly)) },
+                            label = { Text("只看未读") },
+                        )
                         for (choice in OfflineLibraryOrder.entries) {
                             FilterChip(selected = choice == order, onClick = { onOrder(choice) }, label = { Text(choice.title) })
                         }
                     }
                 }
+                if (visibleFolders.isEmpty()) item { StatusPanel("没有符合条件的离线漫画") }
             }
-            items(folders, key = { "folder-${it.comic.summary.id}" }, contentType = { "offline-comic" }) { folder ->
+            items(visibleFolders, key = { "folder-${it.comic.summary.id}" }, contentType = { "offline-comic" }) { folder ->
                 val comic = folder.comic.summary
                 val book = reading[comic.id] ?: ComicReading(comic.id)
                 val copies = copiesByComic[comic.id].orEmpty()
