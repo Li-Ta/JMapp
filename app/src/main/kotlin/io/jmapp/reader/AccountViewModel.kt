@@ -6,7 +6,11 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
+import java.time.Duration
+import java.time.LocalDate
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -75,9 +79,25 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
         fetchDaily(source::status)
     }
 
-    suspend fun refreshDailyWhenIdle(accountId: String) {
-        val current = state.first { !it.busy || it.account?.id != accountId }
-        if (current.account?.id == accountId) refreshDaily()
+    suspend fun refreshDailyWhileVisible(accountId: String) {
+        var refreshedOn: LocalDate? = null
+        while (true) {
+            var now = ZonedDateTime.now(dailyCheckInZone)
+            if (refreshedOn != now.toLocalDate()) {
+                state.first { !it.busy || it.account?.id != accountId }
+                val current = state.value
+                if (current.account?.id != accountId) return
+                if (current.busy) continue
+                now = ZonedDateTime.now(dailyCheckInZone)
+                refreshedOn = now.toLocalDate()
+                refreshDaily()
+            }
+
+            val nextMidnight = now.toLocalDate().plusDays(1).atStartOfDay(dailyCheckInZone)
+            // Check the wall clock periodically in case the device time changes while the page is open.
+            // https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/delay.html
+            delay(Duration.between(now, nextMidnight).toMillis().coerceIn(1L, 60_000L))
+        }
     }
 
     fun checkIn() {

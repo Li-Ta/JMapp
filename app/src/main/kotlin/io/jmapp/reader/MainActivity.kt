@@ -374,7 +374,7 @@ private fun JMApp(
                     LaunchedEffect(lifecycle, accountId) {
                         if (accountId == null) return@LaunchedEffect
                         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                            accountModel.refreshDailyWhenIdle(accountId)
+                            accountModel.refreshDailyWhileVisible(accountId)
                         }
                     }
                     ProfileScreen(

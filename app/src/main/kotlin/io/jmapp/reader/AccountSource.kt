@@ -25,6 +25,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -44,6 +45,8 @@ internal data class Account(
 )
 
 internal data class DailyStatus(val eventId: Int, val signedToday: Boolean?, val signedDays: Int)
+
+internal val dailyCheckInZone: ZoneId = ZoneId.of("Asia/Shanghai")
 
 internal class SessionExpired(cause: Throwable? = null) : SourceException("登录会话已过期，请重新登录", cause)
 
@@ -186,19 +189,30 @@ internal class AccountSource(context: Context) {
         val before = api.getDailyCheckInStatus(account.id).toDailyStatus()
         if (before.signedToday == true || before.eventId <= 0) return@withContext before
 
-        try {
+        val submissionFailure = try {
             api.doDailyCheckin(account.id, before.eventId.toString())
-        } catch (e: Exception) {
-            // A timeout or duplicate response can arrive after the server records the request.
-            val refreshed = runCatching { api.getDailyCheckInStatus(account.id).toDailyStatus() }.getOrNull()
-            if (refreshed?.signedToday == true) return@withContext refreshed
+            null
+        } catch (e: CancellationException) {
             throw e
+        } catch (e: Exception) {
+            if (e.requiresLogin()) throw e
+            e
         }
-        val after = runCatching { api.getDailyCheckInStatus(account.id).toDailyStatus() }.getOrNull()
-        if (after?.signedToday != true) {
-            throw SourceException("签到已提交，服务暂未确认结果，请刷新状态")
+
+        // The calendar can lag behind the POST, even when the POST times out after recording a check-in.
+        for (waitMillis in listOf(0L, 1_000L, 2_000L, 4_000L)) {
+            delay(waitMillis)
+            val refreshed = try {
+                api.getDailyCheckInStatus(account.id).toDailyStatus()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e.requiresLogin()) throw e
+                null
+            }
+            if (refreshed?.signedToday == true) return@withContext refreshed
         }
-        after
+        throw submissionFailure ?: SourceException("签到已提交，服务暂未确认结果，请刷新状态")
     }
 
     suspend fun signOut(revokeRemote: Boolean = true): Unit = withContext(Dispatchers.IO) {
@@ -273,7 +287,7 @@ internal fun Exception.requiresLogin(): Boolean =
         }
     }
 
-internal fun JmDailyCheckInStatus.toDailyStatus(today: LocalDate = LocalDate.now(ZoneId.of("Asia/Shanghai"))): DailyStatus {
+internal fun JmDailyCheckInStatus.toDailyStatus(today: LocalDate = LocalDate.now(dailyCheckInZone)): DailyStatus {
     val calendar = record().orEmpty().flatten()
     return DailyStatus(
         eventId = dailyId(),
