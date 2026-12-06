@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -31,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -42,7 +45,7 @@ import androidx.compose.ui.unit.dp
 internal fun ProfileScreen(
     state: AccountState,
     latest: ReadingProgress?,
-    onSignIn: (String, String) -> Unit,
+    onSignIn: (String, String, Boolean) -> Unit,
     onSignOut: () -> Unit,
     onCheckIn: () -> Unit,
     onRefreshDaily: () -> Unit,
@@ -120,15 +123,16 @@ internal fun ReaderCacheDialog(
 }
 
 @Composable
-private fun LoginForm(busy: Boolean, message: String?, onSignIn: (String, String) -> Unit) {
+private fun LoginForm(busy: Boolean, message: String?, onSignIn: (String, String, Boolean) -> Unit) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var keepSignedIn by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val canSubmit = !busy && username.isNotBlank() && password.isNotEmpty()
     val submit: () -> Unit = {
         if (canSubmit) {
-            onSignIn(username, password)
+            onSignIn(username, password, keepSignedIn)
             password = ""
             focus.clearFocus()
             keyboard?.hide()
@@ -161,6 +165,26 @@ private fun LoginForm(busy: Boolean, message: String?, onSignIn: (String, String
                 keyboardActions = KeyboardActions(onDone = { submit() }),
                 modifier = Modifier.fillMaxWidth(),
             )
+            Row(
+                modifier = Modifier.fillMaxWidth().toggleable(
+                    value = keepSignedIn,
+                    enabled = !busy,
+                    role = Role.Checkbox,
+                    onValueChange = { keepSignedIn = it },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Checkbox(checked = keepSignedIn, onCheckedChange = null, enabled = !busy)
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Text("保持登录", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "在本机加密保存账号和密码，会话过期后自动登录。退出登录时清除。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             if (message != null) Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             Button(onClick = submit, enabled = canSubmit, modifier = Modifier.fillMaxWidth()) {
                 Text(if (busy) "请稍候" else "登录")

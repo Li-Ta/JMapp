@@ -56,10 +56,10 @@ internal class AccountViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    fun signIn(username: String, password: String) {
+    fun signIn(username: String, password: String, keepSignedIn: Boolean) {
         if (username.isBlank() || password.isEmpty() || _state.value.account != null) return
         operation(fail = { e -> _state.update { it.copy(message = e.sourceMessage()) } }) {
-            val account = source.signIn(username.trim(), password)
+            val account = source.signIn(username.trim(), password, keepSignedIn)
             restoreFavoriteView(account)
             _state.update { it.copy(account = account, daily = null) }
         }

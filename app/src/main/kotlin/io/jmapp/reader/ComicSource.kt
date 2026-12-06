@@ -178,8 +178,7 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
             uncachedClient().getPhoto(chapterId)
         } catch (error: Exception) {
             if (!error.requiresLogin()) throw error
-            val member = account.readingClient() ?: throw SourceException("这一章需要登录 JM 账号", error)
-            member.getPhoto(chapterId)
+            account.readWithAccount { it.getPhoto(chapterId) } ?: throw SourceException("这一章需要登录 JM 账号", error)
         }
         photo.albumId()?.takeIf { id ->
             id.length in 1..32 && id.all { it in '0'..'9' } && id.any { it != '0' }
@@ -211,15 +210,13 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
             Result.failure(error)
         }
         val pages = guest.getOrNull().orEmpty().ifEmpty {
-            val member = account.readingClient()
-            if (member != null) {
-                try {
-                    member.readChapterImages(chapterId)
-                } catch (error: Exception) {
-                    if (error.requiresLogin()) throw SessionExpired(error)
-                    throw error
-                }
-            } else {
+            val memberPages = try {
+                account.readWithAccount { it.readChapterImages(chapterId) }
+            } catch (error: Exception) {
+                if (error.requiresLogin()) throw SessionExpired(error)
+                throw error
+            }
+            memberPages ?: run {
                 val error = guest.exceptionOrNull()
                 if (error is Exception && error.requiresLogin()) {
                     throw SourceException("这一章需要登录 JM 账号，请在个人中心登录后重试", error)
