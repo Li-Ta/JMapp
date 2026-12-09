@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 
-private val Light = lightColorScheme(
+internal val ClassicLightScheme = lightColorScheme(
     primary = Color(0xFF175B4B),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFDBEBDC),
@@ -52,7 +52,7 @@ private val Light = lightColorScheme(
     outlineVariant = Color(0xFFD9DED4),
 )
 
-private val Dark = darkColorScheme(
+internal val ClassicDarkScheme = darkColorScheme(
     primary = Color(0xFF9BDCBA),
     onPrimary = Color(0xFF10382A),
     primaryContainer = Color(0xFF254C3D),
@@ -74,18 +74,24 @@ private val Dark = darkColorScheme(
 )
 
 @Composable
-internal fun JMTheme(content: @Composable () -> Unit) {
-    val palette = if (isSystemInDarkTheme()) Dark else Light
-    val background = colorResource(R.color.jmapp_window_background)
-    MaterialTheme(
-        colorScheme = remember(palette, background) { palette.copy(background = background) },
-        shapes = Shapes(
-            small = RoundedCornerShape(9.dp),
-            medium = RoundedCornerShape(15.dp),
-            large = RoundedCornerShape(22.dp),
-        ),
-        content = content,
-    )
+internal fun JMTheme(style: UiStyle = UiStyle.Default, content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val palette = remember(style, dark) { style.colorScheme(dark) }
+    val classicBackground = colorResource(R.color.jmapp_window_background)
+    val scheme = remember(style, palette, classicBackground) {
+        if (style == UiStyle.Classic) palette.copy(background = classicBackground) else palette
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalUiStyle provides style) {
+        MaterialTheme(
+            colorScheme = scheme,
+            shapes = Shapes(
+                small = RoundedCornerShape(if (style.isLiquid) 12.dp else 9.dp),
+                medium = RoundedCornerShape(if (style.isLiquid) 18.dp else 15.dp),
+                large = RoundedCornerShape(if (style.isLiquid) 24.dp else 22.dp),
+            ),
+            content = content,
+        )
+    }
 }
 
 @Composable

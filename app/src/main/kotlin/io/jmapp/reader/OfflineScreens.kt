@@ -314,7 +314,7 @@ internal fun DownloadsScreen(
             }
             items(spaceHolds.values.toList(), key = { "space-${it.first().location.tree}" }) { tasks ->
                 val location = tasks.first().location
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+                GlassSurface(cornerRadius = 18.dp, classicColor = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
                         Text("${location.shortPath()}空间不足 · ${tasks.size} 章等待", style = MaterialTheme.typography.titleSmall)
                         TextButton(onClick = { onRecheckSpace(location) }, enabled = !state.cancelling) {
@@ -725,7 +725,7 @@ private fun DownloadChapterCard(
     onRemove: (() -> Unit)?,
     canRemove: Boolean,
 ) {
-    Surface(onClick = onClick, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+    GlassSurface(onClick = onClick, cornerRadius = 18.dp, classicColor = MaterialTheme.colorScheme.surface) {
         Row(
             Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -777,7 +777,7 @@ private fun DownloadFolderCard(
     onOpen: () -> Unit,
     onResume: () -> Unit,
 ) {
-    Surface(onClick = onOpen, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+    GlassSurface(onClick = onOpen, cornerRadius = 18.dp, classicColor = MaterialTheme.colorScheme.surface) {
         Row(
             Modifier.fillMaxWidth().padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -911,7 +911,7 @@ private fun DownloadQueueComic(
         "$failed 章失败".takeIf { failed > 0 },
     ).joinToString(" · ")
     Column {
-        Surface(onClick = onToggle, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+        GlassSurface(onClick = onToggle, cornerRadius = 18.dp, classicColor = MaterialTheme.colorScheme.surface) {
             Row(
                 Modifier.fillMaxWidth().padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -953,7 +953,7 @@ private fun DownloadTaskCard(
     speed: DownloadSpeed? = null,
 ) {
     val context = LocalContext.current
-    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+    GlassSurface(cornerRadius = 18.dp, classicColor = MaterialTheme.colorScheme.surface) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),

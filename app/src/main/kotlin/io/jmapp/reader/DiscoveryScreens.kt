@@ -45,11 +45,13 @@ internal fun HomeScreen(
 ) {
     ComicGrid(layout, modifier) {
         item(key = "home-search", contentType = "search", span = { GridItemSpan(maxLineSpan) }) {
-            Surface(
+            GlassSurface(
                 onClick = onSearch,
-                color = MaterialTheme.colorScheme.primaryContainer,
+                material = LiquidMaterial.Tinted,
+                classicColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                shape = MaterialTheme.shapes.large,
+                cornerRadius = 24.dp,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 15.dp),
@@ -153,6 +155,7 @@ internal fun CategoriesScreen(
 
 @Composable
 internal fun ComicGrid(layout: CatalogLayout, modifier: Modifier, content: LazyGridScope.() -> Unit) {
+    val bottomSpace = if (LocalUiStyle.current.isLiquid) 104.dp else 22.dp
     CenteredContent(modifier) {
         LazyVerticalGrid(
             columns = when (layout) {
@@ -161,7 +164,7 @@ internal fun ComicGrid(layout: CatalogLayout, modifier: Modifier, content: LazyG
                 CatalogLayout.List -> GridCells.Fixed(1)
             },
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(18.dp, 16.dp, 18.dp, 22.dp),
+            contentPadding = PaddingValues(18.dp, 16.dp, 18.dp, bottomSpace),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(13.dp),
             content = content,
@@ -194,9 +197,10 @@ private fun GridComic(
     favorite: FavoriteCardActions?,
     onClick: () -> Unit,
 ) {
-    Surface(
-        color = if (favorite?.selected == true) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.medium,
+    GlassSurface(
+        material = if (favorite?.selected == true) LiquidMaterial.Lens else LiquidMaterial.Frosted,
+        classicColor = if (favorite?.selected == true) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        cornerRadius = 18.dp,
     ) {
         Column(Modifier.comicCardAction(favorite, onClick)) {
             Box {

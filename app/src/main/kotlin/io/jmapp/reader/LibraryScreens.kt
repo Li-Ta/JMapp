@@ -455,13 +455,14 @@ internal const val CHAPTERS_PER_GROUP = 10
 @Composable
 private fun ChapterGroupHeader(start: Int, end: Int, expanded: Boolean, onToggle: () -> Unit) {
     val range = if (start == end) "第 $start 章" else "第 $start–$end 章"
-    Surface(
+    GlassSurface(
         onClick = onToggle,
+        material = if (expanded) LiquidMaterial.Tinted else LiquidMaterial.Frosted,
         modifier = Modifier.fillMaxWidth().semantics {
             stateDescription = if (expanded) "已展开" else "已折叠"
         },
-        color = if (expanded) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.medium,
+        classicColor = if (expanded) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        cornerRadius = 18.dp,
     ) {
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -494,10 +495,12 @@ internal fun ChapterRow(
         reading != null || current -> colors.onTertiaryContainer
         else -> colors.onSurface
     }
-    Surface(
-        color = container,
+    GlassSurface(
+        material = if (reading != null || current) LiquidMaterial.Tinted else LiquidMaterial.Frosted,
+        classicColor = container,
         contentColor = ink,
-        shape = MaterialTheme.shapes.medium,
+        liquidTint = if (reading != null || current) container else null,
+        cornerRadius = 18.dp,
     ) {
         Row(
             Modifier.fillMaxWidth().combinedClickable(
@@ -553,9 +556,10 @@ internal fun ComicCard(
     favorite: FavoriteCardActions? = null,
     onClick: () -> Unit,
 ) {
-    Surface(
-        color = if (favorite?.selected == true) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.large,
+    GlassSurface(
+        material = if (favorite?.selected == true) LiquidMaterial.Lens else LiquidMaterial.Frosted,
+        classicColor = if (favorite?.selected == true) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        cornerRadius = 22.dp,
     ) {
         Row(
             Modifier.fillMaxWidth().comicCardAction(favorite, onClick).padding(10.dp),
@@ -597,11 +601,13 @@ private fun ComicMeta(comic: ComicSummary) {
 
 @Composable
 internal fun ResumeCard(progress: ReadingProgress, onClick: () -> Unit) {
-    Surface(
+    GlassSurface(
         onClick = onClick,
-        color = MaterialTheme.colorScheme.primaryContainer,
+        material = LiquidMaterial.Tinted,
+        classicColor = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        shape = MaterialTheme.shapes.large,
+        cornerRadius = 22.dp,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(12.dp),

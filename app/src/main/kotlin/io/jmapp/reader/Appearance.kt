@@ -64,6 +64,8 @@ internal data class Appearance(
     val defaultReaderWidth: ReaderWidth = ReaderWidth.Full,
     val volumeKeyScroll: Boolean = true,
     val keepReaderAwake: Boolean = false,
+    val uiStyle: UiStyle = UiStyle.Default,
+    val lastLiquidStyle: UiStyle = UiStyle.Default,
 )
 
 internal data class ReadingAppearanceSnapshot(val defaults: Appearance, val books: Map<String, ReaderPreferences>)
@@ -73,6 +75,8 @@ private val catalogLayoutKey = stringPreferencesKey("catalog_layout")
 private val narrowReaderKey = booleanPreferencesKey("narrow_reader")
 private val volumeKeyScrollKey = booleanPreferencesKey("reader_volume_key_scroll")
 private val keepReaderAwakeKey = booleanPreferencesKey("reader_keep_awake")
+private val uiStyleKey = stringPreferencesKey("ui_style")
+private val lastLiquidStyleKey = stringPreferencesKey("last_liquid_style")
 private const val READER_WIDTH_PREFIX = "reader_width_"
 private const val READER_MODE_PREFIX = "reader_mode_"
 
@@ -115,6 +119,27 @@ internal class AppearanceStore(context: Context) {
         preferences.edit { it[catalogLayoutKey] = layout.name }
     }
 
+    suspend fun selectUiStyle(style: UiStyle) {
+        preferences.edit {
+            it[uiStyleKey] = style.name
+            if (style.isLiquid) it[lastLiquidStyleKey] = style.name
+        }
+    }
+
+    suspend fun setLiquidMode(enabled: Boolean) {
+        preferences.edit {
+            if (enabled) {
+                val restored = UiStyle.liquidFromName(it[lastLiquidStyleKey])
+                it[uiStyleKey] = restored.name
+                it[lastLiquidStyleKey] = restored.name
+            } else {
+                val current = UiStyle.fromName(it[uiStyleKey])
+                if (current.isLiquid) it[lastLiquidStyleKey] = current.name
+                it[uiStyleKey] = UiStyle.Classic.name
+            }
+        }
+    }
+
     fun readerPreferences(comicId: String) = data.map { readReaderPreferences(it, comicId) }
 
     suspend fun setReaderWidth(comicId: String, width: ReaderWidth?) {
@@ -141,6 +166,8 @@ internal class AppearanceStore(context: Context) {
         defaultReaderWidth = if (values[narrowReaderKey] == true) ReaderWidth.Narrow else ReaderWidth.Full,
         volumeKeyScroll = values[volumeKeyScrollKey] ?: true,
         keepReaderAwake = values[keepReaderAwakeKey] ?: false,
+        uiStyle = UiStyle.fromName(values[uiStyleKey]),
+        lastLiquidStyle = UiStyle.liquidFromName(values[lastLiquidStyleKey] ?: values[uiStyleKey]),
     )
 
     private fun readReaderPreferences(values: Preferences, comicId: String) = ReaderPreferences(

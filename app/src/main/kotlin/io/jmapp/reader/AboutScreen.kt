@@ -42,11 +42,12 @@ internal fun AboutScreen(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Surface(
+            GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.primaryContainer,
+                material = LiquidMaterial.Tinted,
+                classicColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                shape = MaterialTheme.shapes.large,
+                cornerRadius = 22.dp,
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -59,10 +60,10 @@ internal fun AboutScreen(
                     Text("第三方 Android 漫画阅读器，支持续读、离线下载和收藏追更。", style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            Surface(
+            GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surface,
-                shape = MaterialTheme.shapes.large,
+                classicColor = MaterialTheme.colorScheme.surface,
+                cornerRadius = 22.dp,
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("应用更新", style = MaterialTheme.typography.titleMedium)

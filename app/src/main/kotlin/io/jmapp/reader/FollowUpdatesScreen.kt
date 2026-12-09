@@ -57,7 +57,7 @@ internal fun FollowUpdatesScreen(
                                 in adding -> "加入中"
                                 else -> null
                             }
-                            Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+                            GlassSurface(classicColor = MaterialTheme.colorScheme.surface, cornerRadius = 18.dp) {
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,

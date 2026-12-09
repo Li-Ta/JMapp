@@ -366,7 +366,18 @@ private fun ReaderChapterNavigation(
     onChapter: (Chapter) -> Unit,
     onDownloadNext: (Chapter, DownloadTask?) -> Unit,
 ) {
-    Surface(color = ReaderBackground, contentColor = ReaderInk) {
+    val isLiquid = LocalUiStyle.current.isLiquid
+    val barModifier = if (isLiquid) {
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .liquidGlass(LiquidMaterial.Clear, 22.dp, MaterialTheme.colorScheme, dark = true)
+    } else Modifier.fillMaxWidth()
+    Surface(
+        color = if (isLiquid) Color.Transparent else ReaderBackground,
+        contentColor = ReaderInk,
+        modifier = barModifier,
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,

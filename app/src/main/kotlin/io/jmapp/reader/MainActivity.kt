@@ -29,6 +29,7 @@ import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -66,6 +67,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -147,7 +150,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            JMTheme { JMApp(window, readerModel, viewModel(), openDownloadRequests, app.updates, updateDownloads) }
+            val appearance by readerModel.appearance.collectAsStateWithLifecycle()
+            JMTheme(style = appearance.uiStyle) {
+                JMApp(window, readerModel, viewModel(), openDownloadRequests, app.updates, updateDownloads)
+            }
         }
     }
 
@@ -306,69 +312,80 @@ private fun JMApp(
 
     BackHandler(destination != Screen.Browse.Main, onBack = goBack)
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            when (val screen = destination) {
-                Screen.Browse.Main -> AppBar(
-                    if (tab == MainTab.Home) "JMapp" else tab.title,
-                    action = {
-                        if (tab == MainTab.Home || tab == MainTab.Categories) {
-                            LayoutPicker(appearance.catalog, model::selectCatalogLayout)
-                        }
-                    },
+    val isLiquid = appearance.uiStyle.isLiquid
+    Box(Modifier.fillMaxSize()) {
+        if (isLiquid && reader == null) {
+            LiquidAuroraBackdrop(appearance.uiStyle)
+        }
+        Scaffold(
+            containerColor = if (isLiquid && reader == null) Color.Transparent else MaterialTheme.colorScheme.background,
+            snackbarHost = {
+                SnackbarHost(
+                    snackbar,
+                    modifier = if (isLiquid && destination == Screen.Browse.Main) Modifier.padding(bottom = 86.dp) else Modifier,
                 )
-                is Screen.Browse.Search -> AppBar("搜索", onBack = model::goBack)
-                Screen.Browse.History -> AppBar("续读记录", onBack = model::goBack)
-                Screen.Browse.Favorites -> AppBar("收藏", onBack = goBack, action = {
-                    LayoutPicker(appearance.catalog, model::selectCatalogLayout)
-                })
-                Screen.Browse.FollowUpdates -> {
-                    val checking by model.checkingFollows.collectAsStateWithLifecycle()
-                    AppBar("追更总览", onBack = model::goBack, action = {
-                        TextButton(onClick = model::refreshFollowUpdates, enabled = !checking) {
-                            Text(if (checking) "检查中" else "刷新")
-                        }
+            },
+            topBar = {
+                when (val screen = destination) {
+                    Screen.Browse.Main -> AppBar(
+                        if (tab == MainTab.Home) "JMapp" else tab.title,
+                        action = {
+                            if (tab == MainTab.Home || tab == MainTab.Categories) {
+                                LayoutPicker(appearance.catalog, model::selectCatalogLayout)
+                            }
+                        },
+                    )
+                    is Screen.Browse.Search -> AppBar("搜索", onBack = model::goBack)
+                    Screen.Browse.History -> AppBar("续读记录", onBack = model::goBack)
+                    Screen.Browse.Favorites -> AppBar("收藏", onBack = goBack, action = {
+                        LayoutPicker(appearance.catalog, model::selectCatalogLayout)
                     })
+                    Screen.Browse.FollowUpdates -> {
+                        val checking by model.checkingFollows.collectAsStateWithLifecycle()
+                        AppBar("追更总览", onBack = model::goBack, action = {
+                            TextButton(onClick = model::refreshFollowUpdates, enabled = !checking) {
+                                Text(if (checking) "检查中" else "刷新")
+                            }
+                        })
+                    }
+                    Screen.Browse.Downloads -> AppBar("离线下载", onBack = model::goBack)
+                    Screen.Browse.About -> AppBar("关于 JMapp", onBack = model::goBack)
+                    is Screen.Browse.DownloadFolder -> AppBar(
+                        screen.comic.title, "离线下载 · JM${screen.comic.id}", onBack = model::goBack,
+                    )
+                    is Screen.Detail -> AppBar("漫画详情", onBack = model::goBack)
+                    is Screen.Reader -> if (!immersive) AppBar(
+                        title = screen.chapter.title,
+                        subtitle = screen.comic.summary.title.takeUnless { it == screen.chapter.title },
+                        onBack = model::goBack,
+                        action = {
+                            TextButton(onClick = { showChapters = true }) { Text("章节") }
+                            TextButton(
+                                onClick = { showReaderSettings = true },
+                                modifier = Modifier.semantics { contentDescription = "阅读设置" },
+                            ) {
+                                Text("阅读设置")
+                            }
+                        },
+                    )
                 }
-                Screen.Browse.Downloads -> AppBar("离线下载", onBack = model::goBack)
-                Screen.Browse.About -> AppBar("关于 JMapp", onBack = model::goBack)
-                is Screen.Browse.DownloadFolder -> AppBar(
-                    screen.comic.title, "离线下载 · JM${screen.comic.id}", onBack = model::goBack,
-                )
-                is Screen.Detail -> AppBar("漫画详情", onBack = model::goBack)
-                is Screen.Reader -> if (!immersive) AppBar(
-                    title = screen.chapter.title,
-                    subtitle = screen.comic.summary.title.takeUnless { it == screen.chapter.title },
-                    onBack = model::goBack,
-                    action = {
-                        TextButton(onClick = { showChapters = true }) { Text("章节") }
-                        TextButton(
-                            onClick = { showReaderSettings = true },
-                            modifier = Modifier.semantics { contentDescription = "阅读设置" },
-                        ) {
-                            Text("阅读设置")
+            },
+            bottomBar = {
+                if (destination == Screen.Browse.Main && !isLiquid) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        MainTab.entries.forEach { entry ->
+                            NavigationBarItem(
+                                selected = tab == entry,
+                                onClick = { model.selectTab(entry) },
+                                icon = { Glyph(entry.icon) },
+                                label = { Text(entry.title, maxLines = 1) },
+                            )
                         }
-                    },
-                )
-            }
-        },
-        bottomBar = {
-            if (destination == Screen.Browse.Main) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    MainTab.entries.forEach { entry ->
-                        NavigationBarItem(
-                            selected = tab == entry,
-                            onClick = { model.selectTab(entry) },
-                            icon = { Glyph(entry.icon) },
-                            label = { Text(entry.title, maxLines = 1) },
-                        )
                     }
                 }
-            }
-        },
-        contentWindowInsets = WindowInsets.safeDrawing,
-    ) { insets ->
+            },
+            contentWindowInsets = WindowInsets.safeDrawing,
+        ) { insets ->
         val modifier = Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()
         when (val screen = destination) {
             Screen.Browse.Main -> when (tab) {
@@ -396,6 +413,9 @@ private fun JMApp(
                     ProfileScreen(
                         state = account,
                         latest = recent.firstOrNull(),
+                        uiStyle = appearance.uiStyle,
+                        onToggleLiquidUi = model::setLiquidUiEnabled,
+                        onSelectUiStyle = model::selectUiStyle,
                         onSignIn = accountModel::signIn,
                         onSignOut = accountModel::signOut,
                         onClearExpiredSession = accountModel::clearExpiredSession,
@@ -689,6 +709,14 @@ private fun JMApp(
                 }
             }
         }
+        }
+        if (destination == Screen.Browse.Main && isLiquid) {
+            LiquidBottomBar(
+                selectedTab = tab,
+                onSelect = model::selectTab,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
     }
 
     downloadComic?.let { comic ->
@@ -834,7 +862,10 @@ private fun AppBar(
     onBack: (() -> Unit)? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface) {
+    val style = LocalUiStyle.current
+    val dark = isSystemInDarkTheme()
+    val scheme = MaterialTheme.colorScheme
+    val barContent: @Composable () -> Unit = {
         Column(
             Modifier.windowInsetsPadding(
                 WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
@@ -873,7 +904,25 @@ private fun AppBar(
                 }
                 action?.invoke()
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(
+                color = if (style.isLiquid) {
+                    if (dark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.65f)
+                } else MaterialTheme.colorScheme.outlineVariant,
+                thickness = if (style.isLiquid) 0.75.dp else 1.dp,
+            )
+        }
+    }
+    if (style.isLiquid) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .liquidGlass(LiquidMaterial.Clear, 0.dp, scheme, dark),
+        ) {
+            barContent()
+        }
+    } else {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            barContent()
         }
     }
 }

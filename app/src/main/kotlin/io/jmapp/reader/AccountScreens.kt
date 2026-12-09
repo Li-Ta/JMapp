@@ -1,6 +1,9 @@
 
 package io.jmapp.reader
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +22,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -31,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -47,6 +52,9 @@ import java.time.format.DateTimeFormatter
 internal fun ProfileScreen(
     state: AccountState,
     latest: ReadingProgress?,
+    uiStyle: UiStyle,
+    onToggleLiquidUi: (Boolean) -> Unit,
+    onSelectUiStyle: (UiStyle) -> Unit,
     onSignIn: (String, String, Boolean) -> Unit,
     onSignOut: () -> Unit,
     onClearExpiredSession: () -> Unit,
@@ -62,30 +70,66 @@ internal fun ProfileScreen(
     onContinue: (ReadingProgress) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val bottomSpace = if (LocalUiStyle.current.isLiquid) 104.dp else 24.dp
     CenteredContent(modifier) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(18.dp, 20.dp, 18.dp, 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(18.dp, 18.dp, 18.dp, bottomSpace),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             val account = state.account
-            item {
+            item(key = "profile-account") {
                 if (account == null) {
                     LoginForm(state.busy, state.message, state.loginExpired, onSignIn)
                 } else {
-                    ProfileCard(account, state.busy, state.message, onSignOut)
+                    ProfileAccountCard(
+                        account = account,
+                        state = state,
+                        onSignOut = onSignOut,
+                        onCheckIn = onCheckIn,
+                        onRefreshDaily = onRefreshDaily,
+                        onClearExpiredSession = onClearExpiredSession,
+                    )
                 }
             }
-            item { ProfileCheckIn(state, onCheckIn, onRefreshDaily, onClearExpiredSession) }
-            item { ProfileLink(Symbol.Book, "收藏", onFavorites) }
-            item { ProfileLink(Symbol.Calendar, "追更总览", onFollowUpdates) }
-            item { ProfileLink(Symbol.History, "续读记录", onHistory) }
-            item { ProfileLink(Symbol.Book, "阅读备份", onReadingBackup) }
-            item { ProfileLink(Symbol.Book, "离线下载", onDownloads) }
-            item { ProfileLink(Symbol.Grid, "阅读缓存", onCache) }
-            item { ProfileLink(Symbol.Info, "关于 JMapp", onAbout) }
             if (latest != null) {
-                item { ResumeCard(latest) { onContinue(latest) } }
+                item(key = "profile-resume") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProfileSectionTitle("继续阅读")
+                        ResumeCard(latest) { onContinue(latest) }
+                    }
+                }
+            }
+            item(key = "profile-library-group") {
+                ProfileGroup(
+                    title = "我的书库",
+                    entries = listOf(
+                        ProfileGroupEntry(Symbol.Book, "收藏", "云端收藏夹与管理", onFavorites),
+                        ProfileGroupEntry(Symbol.Calendar, "追更总览", "关注漫画的更新提醒", onFollowUpdates),
+                        ProfileGroupEntry(Symbol.History, "续读记录", "历史阅读进度列表", onHistory),
+                        ProfileGroupEntry(Symbol.Folder, "离线下载", "已保存到本地的章节", onDownloads),
+                    ),
+                )
+            }
+            item(key = "profile-appearance-group") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProfileSectionTitle("外观与界面")
+                    UiModeAppearanceCard(
+                        current = uiStyle,
+                        onToggleLiquid = onToggleLiquidUi,
+                        onSelectStyle = onSelectUiStyle,
+                    )
+                }
+            }
+            item(key = "profile-data-group") {
+                ProfileGroup(
+                    title = "数据与关于",
+                    entries = listOf(
+                        ProfileGroupEntry(Symbol.Book, "阅读备份", "导出或导入阅读记录与设置", onReadingBackup),
+                        ProfileGroupEntry(Symbol.Grid, "阅读缓存", "查看缓存占用与清理上限", onCache),
+                        ProfileGroupEntry(Symbol.Info, "关于 JMapp", "版本信息与检查更新", onAbout),
+                    ),
+                )
             }
         }
     }
@@ -163,9 +207,9 @@ private fun LoginForm(busy: Boolean, message: String?, loginExpired: Boolean, on
             keyboard?.hide()
         }
     }
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.large,
+    GlassSurface(
+        classicColor = MaterialTheme.colorScheme.surface,
+        cornerRadius = 22.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -218,115 +262,203 @@ private fun LoginForm(busy: Boolean, message: String?, loginExpired: Boolean, on
                     else -> "登录"
                 })
             }
-        }
-    }
-}
-
-@Composable
-private fun ProfileCard(account: Account, busy: Boolean, message: String?, onSignOut: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        shape = MaterialTheme.shapes.large,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
-                    Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) { Glyph(Symbol.Profile) }
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(account.displayName, style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    listOfNotNull(account.username.takeIf { it != account.displayName }, account.level.takeIf(String::isNotBlank))
-                        .joinToString(" · ").takeIf(String::isNotBlank)?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                }
-            }
             Text(
-                if (account.keepSignedIn) "保持登录已启用" else "保持登录未启用",
+                "登录后可使用每日签到与云端收藏同步",
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (message != null) Text(message, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = onSignOut, enabled = !busy, modifier = Modifier.align(Alignment.End)) {
-                Text("退出登录")
+        }
+    }
+}
+
+private data class ProfileGroupEntry(
+    val icon: Symbol,
+    val title: String,
+    val subtitle: String,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun ProfileSectionTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
+}
+
+@Composable
+private fun ProfileGroup(
+    title: String,
+    entries: List<ProfileGroupEntry>,
+) {
+    val isLiquid = LocalUiStyle.current.isLiquid
+    val dark = isSystemInDarkTheme()
+    val dividerColor = if (isLiquid) {
+        if (dark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.58f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ProfileSectionTitle(title)
+        GlassSurface(
+            classicColor = MaterialTheme.colorScheme.surface,
+            cornerRadius = 20.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                entries.forEachIndexed { index, entry ->
+                    ProfileGroupRow(entry, isLiquid)
+                    if (index < entries.lastIndex) {
+                        HorizontalDivider(
+                            color = dividerColor,
+                            thickness = 0.75.dp,
+                            modifier = Modifier.padding(start = 52.dp, end = 16.dp),
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ProfileLink(icon: Symbol, title: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Glyph(icon, color = MaterialTheme.colorScheme.primary)
-            Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Glyph(Symbol.Forward, Modifier.size(19.dp))
+private fun ProfileGroupRow(entry: ProfileGroupEntry, isLiquid: Boolean) {
+    val clickModifier = if (isLiquid) {
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            role = Role.Button,
+            onClick = entry.onClick,
+        )
+    } else {
+        Modifier.clickable(role = Role.Button, onClick = entry.onClick)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(clickModifier)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(entry.icon, modifier = Modifier.size(22.dp), color = MaterialTheme.colorScheme.primary)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(entry.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                entry.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+        Glyph(Symbol.Forward, Modifier.size(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun ProfileCheckIn(
+private fun ProfileAccountCard(
+    account: Account,
     state: AccountState,
+    onSignOut: () -> Unit,
     onCheckIn: () -> Unit,
-    onRefresh: () -> Unit,
+    onRefreshDaily: () -> Unit,
     onClearExpiredSession: () -> Unit,
 ) {
+    val isLiquid = LocalUiStyle.current.isLiquid
+    val dark = isSystemInDarkTheme()
     val daily = state.daily
     val status = (daily as? DailyCheckInState.Ready)?.status
     val failure = daily as? DailyCheckInState.Failed
     val signedToday = status?.signedToday == true
     val canCheckIn = status != null && status.eventId > 0 && !signedToday
     val detail = when {
-        state.account == null -> "登录后可签到"
         failure != null -> failure.message
         status == null -> "正在更新签到状态"
         status.eventId <= 0 && !signedToday -> "当前没有签到活动"
         else -> "本期已签到 ${status.signedDays} 天"
     }
+    val dividerColor = if (isLiquid) {
+        if (dark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
+    }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.medium,
+    GlassSurface(
+        material = LiquidMaterial.Tinted,
+        classicColor = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        cornerRadius = 22.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Glyph(Symbol.Calendar, color = MaterialTheme.colorScheme.primary)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    if (signedToday) "今天已签到" else "每日签到",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                state.lastConfirmedCheckIn?.let { time ->
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Glyph(Symbol.Profile) }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "最近确认 ${checkInTime.format(Instant.ofEpochMilli(time))}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
+                        account.displayName,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    val meta = listOfNotNull(
+                        account.username.takeIf { it != account.displayName },
+                        account.level.takeIf(String::isNotBlank),
+                        if (account.keepSignedIn) "保持登录" else "会话登录",
+                    ).joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(meta, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                TextButton(onClick = onSignOut, enabled = !state.busy) {
+                    Text("退出")
                 }
             }
-            when {
-                canCheckIn -> Button(onClick = onCheckIn, enabled = !state.busy) { Text("签到") }
-                failure != null -> {
-                    val action = if (failure.action == CheckInAction.SignIn) onClearExpiredSession else onRefresh
-                    TextButton(onClick = action, enabled = !state.busy) { Text(failure.action.label) }
+            if (state.message != null) {
+                Text(state.message, style = MaterialTheme.typography.bodySmall)
+            }
+            HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Glyph(Symbol.Calendar, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        if (signedToday) "今天已签到" else "每日签到",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val extra = state.lastConfirmedCheckIn?.let { time ->
+                        " · ${checkInTime.format(Instant.ofEpochMilli(time))}"
+                    }.orEmpty()
+                    Text(
+                        "$detail$extra",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                status != null -> {
-                    TextButton(onClick = onRefresh, enabled = !state.busy) { Text("刷新状态") }
+                when {
+                    canCheckIn -> Button(onClick = onCheckIn, enabled = !state.busy) { Text("签到") }
+                    failure != null -> {
+                        val action = if (failure.action == CheckInAction.SignIn) onClearExpiredSession else onRefreshDaily
+                        TextButton(onClick = action, enabled = !state.busy) { Text(failure.action.label) }
+                    }
+                    status != null -> {
+                        TextButton(onClick = onRefreshDaily, enabled = !state.busy) { Text("刷新") }
+                    }
                 }
             }
         }

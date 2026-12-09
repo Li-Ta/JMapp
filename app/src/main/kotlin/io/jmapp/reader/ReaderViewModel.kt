@@ -324,6 +324,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun selectCatalogLayout(layout: CatalogLayout) = updateAppearance { appearanceStore.selectCatalog(layout) }
+    fun selectUiStyle(style: UiStyle) = updateAppearance { appearanceStore.selectUiStyle(style) }
+    fun setLiquidUiEnabled(enabled: Boolean) = updateAppearance { appearanceStore.setLiquidMode(enabled) }
     fun readerPreferences(comicId: String) = appearanceStore.readerPreferences(comicId)
     fun setReaderWidth(comicId: String, width: ReaderWidth?) =
         updateAppearance { appearanceStore.setReaderWidth(comicId, width) }
