@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
@@ -30,6 +32,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -38,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,11 +69,30 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SearchScreen(
     state: SearchState,
+    layout: CatalogLayout,
+    tagCatalog: LoadState<List<TagGroup>>?,
+    tagPresets: List<SavedTagPreset>,
+    blockedTags: List<String>,
     recent: ReadingProgress?,
     searches: List<SearchTerm>,
-    scroll: LazyListState,
+    scroll: LazyGridState,
+    onModeChange: (SearchMode) -> Unit,
     onChange: (String) -> Unit,
     onSearch: () -> Unit,
+    onSortOrder: (ComicSortOrder) -> Unit,
+    onTimeRange: (ComicTimeRange) -> Unit,
+    onToggleTag: (String) -> Unit,
+    onToggleExcludedTag: (String) -> Unit,
+    onAddTagsFromDraft: (Boolean) -> Unit,
+    onRemoveTag: (String) -> Unit,
+    onRemoveExcludedTag: (String) -> Unit,
+    onClearSelectedTags: () -> Unit,
+    onTagMatchMode: (TagMatchMode) -> Unit,
+    onSavePreset: () -> Unit,
+    onApplyPreset: (SavedTagPreset) -> Unit,
+    onDeletePreset: (String) -> Unit,
+    onManageBlockedTags: () -> Unit,
+    onReloadTagCatalog: () -> Unit,
     onRecentSearch: (SearchTerm) -> Unit,
     onClearSearches: () -> Unit,
     onComic: (String) -> Unit,
@@ -81,34 +104,79 @@ internal fun SearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    var showTagPicker by rememberSaveable { mutableStateOf(true) }
+    var activeTagGroup by rememberSaveable { mutableIntStateOf(0) }
+    var pickAsExcluded by rememberSaveable { mutableStateOf(false) }
+
     LaunchedEffect(state.submitted == null, scroll) {
         if (state.submitted == null) scroll.scrollToItem(0)
     }
+    LaunchedEffect(state.submitted, state.mode) {
+        if (state.mode == SearchMode.Tag) {
+            showTagPicker = state.submitted == null
+        }
+    }
+
+    val previewTagCount = remember(state.selectedTags, state.draft, pickAsExcluded) {
+        if (pickAsExcluded) state.selectedTags.size
+        else mergeTagLists(state.selectedTags, parseTagTokens(state.draft)).size
+    }
+    val canSubmit = if (state.mode == SearchMode.Tag) previewTagCount > 0 else state.draft.isNotBlank()
     val submit = {
-        if (state.draft.isNotBlank()) {
+        if (canSubmit) {
             keyboard?.hide()
             focus.clearFocus()
             onSearch()
             scope.launch { scroll.scrollToItem(0) }
         }
     }
+    val highlightedTagKeys = remember(state.mode, state.submittedTags) {
+        if (state.mode == SearchMode.Tag) {
+            state.submittedTags.map(::canonicalTagKey).filter(String::isNotEmpty).toSet()
+        } else {
+            emptySet()
+        }
+    }
 
-    CenteredContent(modifier) {
-        LazyColumn(
-            state = scroll,
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 26.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            item {
-                Text("搜索漫画", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    ComicGrid(layout = layout, modifier = modifier, state = scroll) {
+        item(key = "search-title", span = { GridItemSpan(maxLineSpan) }) {
+            Text("搜索漫画", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        }
+        item(key = "search-mode", span = { GridItemSpan(maxLineSpan) }) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = state.mode == SearchMode.Keyword,
+                        onClick = { onModeChange(SearchMode.Keyword) },
+                        label = { Text("关键词 / 编号") },
+                    )
+                    FilterChip(
+                        selected = state.mode == SearchMode.Tag,
+                        onClick = { onModeChange(SearchMode.Tag) },
+                        label = { Text("按标签组合") },
+                    )
+                    FilterChip(
+                        selected = state.mode == SearchMode.Author,
+                        onClick = { onModeChange(SearchMode.Author) },
+                        label = { Text("按作者") },
+                    )
+                }
+                SortAndTimeBar(
+                    sortOrder = state.sortOrder,
+                    timeRange = state.timeRange,
+                    onSortOrder = onSortOrder,
+                    onTimeRange = onTimeRange,
+                )
             }
-            item {
+        }
+        if (state.mode != SearchMode.Tag) {
+            item(key = "text-input", span = { GridItemSpan(maxLineSpan) }) {
+                val placeholder = if (state.mode == SearchMode.Author) "输入作者或社团名" else "关键词、JM 编号或链接"
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = state.draft,
                         onValueChange = onChange,
-                        placeholder = { Text("关键词、JM 编号或链接", maxLines = 1) },
+                        placeholder = { Text(placeholder, maxLines = 1) },
                         leadingIcon = { Glyph(Symbol.Search) },
                         trailingIcon = if (state.draft.isBlank()) null else {
                             {
@@ -124,7 +192,7 @@ internal fun SearchScreen(
                         keyboardActions = KeyboardActions(onSearch = { submit() }),
                         singleLine = true,
                         shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.weight(1f).semantics { contentDescription = "关键词、JM 编号或链接" },
+                        modifier = Modifier.weight(1f).semantics { contentDescription = placeholder },
                     )
                     Button(
                         onClick = submit,
@@ -135,8 +203,85 @@ internal fun SearchScreen(
                     ) { Text("搜索", maxLines = 1) }
                 }
             }
-            if (state.submitted == null && searches.isNotEmpty()) {
-                item {
+        } else {
+            if (tagPresets.isNotEmpty()) {
+                item(key = "tag-presets", span = { GridItemSpan(maxLineSpan) }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("快捷标签组合", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(tagPresets, key = SavedTagPreset::id) { preset ->
+                                InputChip(
+                                    selected = false,
+                                    onClick = {
+                                        keyboard?.hide()
+                                        focus.clearFocus()
+                                        onApplyPreset(preset)
+                                        scope.launch { scroll.scrollToItem(0) }
+                                    },
+                                    label = {
+                                        val prefix = if (preset.matchMode == TagMatchMode.ExactOnly) "仅含 · " else ""
+                                        Text("$prefix${preset.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = { onDeletePreset(preset.id) },
+                                            modifier = Modifier.size(20.dp),
+                                        ) {
+                                            Glyph(Symbol.Clear, Modifier.size(14.dp))
+                                        }
+                                    },
+                                    modifier = Modifier.widthIn(max = 260.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "tag-builder", span = { GridItemSpan(maxLineSpan) }) {
+                TagSearchComposer(
+                    state = state,
+                    blockedTagsCount = blockedTags.size,
+                    previewTagCount = previewTagCount,
+                    pickAsExcluded = pickAsExcluded,
+                    showTagPicker = showTagPicker,
+                    onPickAsExcluded = { pickAsExcluded = it },
+                    onToggleTagPicker = { showTagPicker = !showTagPicker },
+                    onDraftChange = onChange,
+                    onAddDraftTags = { onAddTagsFromDraft(pickAsExcluded) },
+                    onRemoveTag = onRemoveTag,
+                    onRemoveExcludedTag = onRemoveExcludedTag,
+                    onClearSelected = onClearSelectedTags,
+                    onMatchMode = onTagMatchMode,
+                    onSavePreset = onSavePreset,
+                    onManageBlocked = onManageBlockedTags,
+                    onSubmit = submit,
+                )
+            }
+            if (state.submitted == null || showTagPicker) {
+                item(key = "tag-catalog", span = { GridItemSpan(maxLineSpan) }) {
+                    TagCatalogPanel(
+                        catalog = tagCatalog,
+                        draftFilter = state.draft,
+                        selectedTags = state.selectedTags,
+                        excludedTags = state.excludedTags,
+                        pickAsExcluded = pickAsExcluded,
+                        activeGroupIndex = activeTagGroup,
+                        onSelectGroup = { activeTagGroup = it },
+                        onToggleTag = { tag ->
+                            if (pickAsExcluded) onToggleExcludedTag(tag) else onToggleTag(tag)
+                        },
+                        onPickSuggestion = { tag ->
+                            if (pickAsExcluded) onToggleExcludedTag(tag) else onToggleTag(tag)
+                            onChange("")
+                        },
+                        onReload = onReloadTagCatalog,
+                    )
+                }
+            }
+        }
+        if (state.submitted == null && searches.isNotEmpty()) {
+            item(key = "recent-searches", span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -146,7 +291,7 @@ internal fun SearchScreen(
                         TextButton(onClick = onClearSearches) { Text("清空历史") }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(searches, key = { "${it.mode}:${it.text}" }) { term ->
+                        items(searches, key = SearchTerm::historyKey) { term ->
                             AssistChip(
                                 onClick = {
                                     keyboard?.hide()
@@ -156,61 +301,486 @@ internal fun SearchScreen(
                                 },
                                 label = {
                                     Text(
-                                        if (term.mode == SearchMode.Tag) "标签 · ${term.text}" else term.text,
+                                        term.displayLabel(),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 },
-                                modifier = Modifier.widthIn(max = 230.dp),
+                                modifier = Modifier.widthIn(max = 260.dp),
                             )
                         }
                     }
                 }
             }
-            if (state.submitted == null && recent != null) {
-                item {
-                    Text(
-                        "上次阅读",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 12.dp),
-                    )
-                }
-                item { ResumeCard(recent) { onContinue(recent) } }
+        }
+        if (state.submitted == null && state.mode == SearchMode.Keyword && recent != null) {
+            item(key = "recent-reading-title", span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    "上次阅读",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
             }
-            if (!state.submitted.isNullOrBlank() && state.entries.isNotEmpty()) {
-                item {
+            item(key = "recent-reading-card", span = { GridItemSpan(maxLineSpan) }) {
+                ResumeCard(recent) { onContinue(recent) }
+            }
+        }
+        if (!state.submitted.isNullOrBlank() && state.entries.isNotEmpty()) {
+            item(key = "result-heading", span = { GridItemSpan(maxLineSpan) }) {
+                val heading = when (state.mode) {
+                    SearchMode.Tag -> {
+                        val tagsText = state.submittedTags.joinToString(" + ").ifBlank { state.submitted }
+                        val excludedText = if (state.submittedExcludedTags.isNotEmpty()) {
+                            " · 排除 ${state.submittedExcludedTags.joinToString("、")}"
+                        } else ""
+                        "${state.tagMatchMode.title} · 「$tagsText」$excludedText · 已匹配 ${state.entries.size} 部"
+                    }
+                    SearchMode.Author -> "作者「${state.submitted}」的作品 · ${state.entries.size} 部"
+                    SearchMode.Keyword -> "「${state.submitted}」的搜索结果"
+                }
+                Text(
+                    heading,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+        comicEntries(
+            comics = state.entries,
+            layout = layout,
+            onOpen = onComic,
+            highlightedTags = highlightedTagKeys,
+        )
+        if (state.loading) {
+            item(key = "search-loading", span = { GridItemSpan(maxLineSpan) }) {
+                val label = when {
+                    state.mode == SearchMode.Tag && state.scanProgress != null ->
+                        "正在筛选第 ${state.scanProgress.currentPage}/${state.scanProgress.maxPages} 页 · 本批已找到 ${state.scanProgress.matchedCount} 部"
+                    state.mode == SearchMode.Tag -> "正在精准校验漫画标签"
+                    else -> "正在搜索"
+                }
+                LoadingPanel(label)
+            }
+        } else if (state.error != null) {
+            item(key = "search-error", span = { GridItemSpan(maxLineSpan) }) {
+                val rejectedLink = state.mode == SearchMode.Keyword && state.submitted?.let(::looksLikeWebLink) == true
+                StatusPanel(state.error, "重试".takeUnless { rejectedLink }, onRetry)
+            }
+        } else if (state.submitted != null && state.entries.isEmpty()) {
+            item(key = "search-empty", span = { GridItemSpan(maxLineSpan) }) {
+                when {
+                    state.mode == SearchMode.Tag && state.nextPage != null -> StatusPanel(
+                        "已筛选前 ${state.scannedPages} 页，暂未找到符合条件的漫画",
+                        "继续向后筛选",
+                        onNext,
+                    )
+                    state.mode == SearchMode.Tag && state.tagMatchMode == TagMatchMode.ExactOnly -> StatusPanel(
+                        "没有找到标签严格仅有这些的漫画，可切换为「同时包含」试试",
+                        "切换为同时包含",
+                    ) { onTagMatchMode(TagMatchMode.AllRequired) }
+                    state.mode == SearchMode.Tag && state.submittedTags.size > 1 -> StatusPanel(
+                        "没有找到同时包含这些标签的漫画，可减少或更换标签试试",
+                    )
+                    state.mode == SearchMode.Tag -> StatusPanel("没有找到带有该标签的漫画，换个标签试试")
+                    state.mode == SearchMode.Author -> StatusPanel("没有找到该作者的漫画")
+                    else -> StatusPanel("没有找到漫画，换个关键词试试")
+                }
+            }
+        } else if (state.nextPage != null) {
+            item(key = "search-next", span = { GridItemSpan(maxLineSpan) }) {
+                FilledTonalButton(onClick = onNext, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (state.mode == SearchMode.Tag) "继续筛选更多" else "加载更多")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TagSearchComposer(
+    state: SearchState,
+    blockedTagsCount: Int,
+    previewTagCount: Int,
+    pickAsExcluded: Boolean,
+    showTagPicker: Boolean,
+    onPickAsExcluded: (Boolean) -> Unit,
+    onToggleTagPicker: () -> Unit,
+    onDraftChange: (String) -> Unit,
+    onAddDraftTags: () -> Unit,
+    onRemoveTag: (String) -> Unit,
+    onRemoveExcludedTag: (String) -> Unit,
+    onClearSelected: () -> Unit,
+    onMatchMode: (TagMatchMode) -> Unit,
+    onSavePreset: () -> Unit,
+    onManageBlocked: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    GlassSurface(
+        material = LiquidMaterial.Frosted,
+        classicColor = MaterialTheme.colorScheme.surface,
+        cornerRadius = 20.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (state.selectedTags.isEmpty()) "包含标签" else "包含标签 · ${state.selectedTags.size} 个",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (previewTagCount > 0) {
+                        TextButton(onClick = onSavePreset, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                            Text("存为预设")
+                        }
+                    }
+                    if (state.selectedTags.isNotEmpty() || state.excludedTags.isNotEmpty()) {
+                        TextButton(onClick = onClearSelected, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                            Text("清空")
+                        }
+                    }
+                }
+            }
+            if (state.selectedTags.isEmpty()) {
+                Text(
+                    "从下方点选标签，或手动输入多个标签精准组合",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    state.selectedTags.forEach { tag ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemoveTag(tag) },
+                            label = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = { Glyph(Symbol.Clear, Modifier.size(16.dp)) },
+                        )
+                    }
+                }
+            }
+            if (state.excludedTags.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        if (state.mode == SearchMode.Tag) "标签「${state.submitted}」" else "「${state.submitted}」的搜索结果",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "本次排除 · ${state.excludedTags.size} 个",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        state.excludedTags.forEach { tag ->
+                            InputChip(
+                                selected = true,
+                                onClick = { onRemoveExcludedTag(tag) },
+                                label = { Text("排除 · $tag", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                trailingIcon = { Glyph(Symbol.Clear, Modifier.size(16.dp)) },
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (mode in TagMatchMode.entries) {
+                        FilterChip(
+                            selected = state.tagMatchMode == mode,
+                            onClick = { onMatchMode(mode) },
+                            label = { Text(mode.title) },
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onManageBlocked,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text(if (blockedTagsCount > 0) "屏蔽词($blockedTagsCount)" else "全局屏蔽")
+                }
+            }
+            Text(
+                state.tagMatchMode.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(
+                    selected = !pickAsExcluded,
+                    onClick = { onPickAsExcluded(false) },
+                    label = { Text("添加为包含") },
+                )
+                FilterChip(
+                    selected = pickAsExcluded,
+                    onClick = { onPickAsExcluded(true) },
+                    label = { Text("添加为排除") },
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = state.draft,
+                    onValueChange = onDraftChange,
+                    placeholder = {
+                        Text(
+                            if (pickAsExcluded) "输入要排除的标签（空格/逗号分隔）" else "输入标签（空格/逗号可一次加多个）",
+                            maxLines = 1,
+                        )
+                    },
+                    trailingIcon = if (state.draft.isBlank()) null else {
+                        {
+                            IconButton(
+                                onClick = { onDraftChange("") },
+                                modifier = Modifier.semantics { contentDescription = "清空标签输入" },
+                            ) {
+                                Glyph(Symbol.Clear)
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (state.draft.isNotBlank()) onAddDraftTags() else onSubmit()
+                        },
+                    ),
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.weight(1f).semantics { contentDescription = "输入自定义标签" },
+                )
+                FilledTonalButton(
+                    onClick = onAddDraftTags,
+                    enabled = state.draft.isNotBlank(),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.height(54.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                ) { Text(if (pickAsExcluded) "排除" else "添加", maxLines = 1) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onSubmit,
+                    enabled = previewTagCount > 0,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        when {
+                            previewTagCount >= 2 -> "组合搜索（$previewTagCount 个标签）"
+                            else -> "按标签搜索"
+                        },
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 6.dp),
                     )
                 }
-            }
-            items(state.entries, key = ComicSummary::id) { comic ->
-                ComicCard(comic) { onComic(comic.id) }
-            }
-            if (state.loading) {
-                item { LoadingPanel("正在搜索") }
-            } else if (state.error != null) {
-                item {
-                    val rejectedLink = state.mode == SearchMode.Keyword && state.submitted?.let(::looksLikeWebLink) == true
-                    StatusPanel(state.error, "重试".takeUnless { rejectedLink }, onRetry)
-                }
-            } else if (state.submitted != null && state.entries.isEmpty()) {
-                item { StatusPanel("没有找到漫画，换个关键词试试") }
-            } else if (state.nextPage != null) {
-                item {
-                    FilledTonalButton(onClick = onNext, modifier = Modifier.fillMaxWidth()) {
-                        Text("加载更多")
+                if (state.submitted != null) {
+                    TextButton(onClick = onToggleTagPicker) {
+                        Text(if (showTagPicker) "收起标签库" else "选更多标签")
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun TagCatalogPanel(
+    catalog: LoadState<List<TagGroup>>?,
+    draftFilter: String,
+    selectedTags: List<String>,
+    excludedTags: List<String>,
+    pickAsExcluded: Boolean,
+    activeGroupIndex: Int,
+    onSelectGroup: (Int) -> Unit,
+    onToggleTag: (String) -> Unit,
+    onPickSuggestion: (String) -> Unit,
+    onReload: () -> Unit,
+) {
+    val selectedKeys = remember(selectedTags) {
+        selectedTags.map(::canonicalTagKey).filter(String::isNotEmpty).toSet()
+    }
+    val excludedKeys = remember(excludedTags) {
+        excludedTags.map(::canonicalTagKey).filter(String::isNotEmpty).toSet()
+    }
+    GlassSurface(
+        material = LiquidMaterial.Frosted,
+        classicColor = MaterialTheme.colorScheme.surface,
+        cornerRadius = 20.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                if (pickAsExcluded) "图源标签库（点击设为排除）" else "图源标签库（点击加入包含）",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            when (catalog) {
+                null, LoadState.Loading -> LoadingPanel("正在加载热门与分类标签")
+                is LoadState.Failed -> StatusPanel(catalog.message, "重试", onReload)
+                is LoadState.Ready -> {
+                    val groups = catalog.data
+                    val filterKey = canonicalTagKey(draftFilter)
+                    if (filterKey.isNotEmpty()) {
+                        val suggestions = remember(groups, filterKey) {
+                            groups.asSequence()
+                                .flatMap { it.tags.asSequence() }
+                                .distinctBy(::canonicalTagKey)
+                                .filter { canonicalTagKey(it).contains(filterKey) }
+                                .take(24)
+                                .toList()
+                        }
+                        if (suggestions.isEmpty()) {
+                            Text(
+                                "图源标签库未匹配到「${draftFilter.trim()}」，可直接点击右侧按钮按自定义标签使用",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                suggestions.forEach { tag ->
+                                    val key = canonicalTagKey(tag)
+                                    val isExc = key in excludedKeys
+                                    val isInc = key in selectedKeys
+                                    FilterChip(
+                                        selected = if (pickAsExcluded) isExc else isInc,
+                                        onClick = { onPickSuggestion(tag) },
+                                        label = {
+                                            Text(
+                                                if (isExc) "× $tag" else tag,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    } else if (groups.isNotEmpty()) {
+                        val safeIndex = activeGroupIndex.coerceIn(0, groups.lastIndex)
+                        if (groups.size > 1) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(groups.indices.toList(), key = { groups[it].title }) { index ->
+                                    FilterChip(
+                                        selected = safeIndex == index,
+                                        onClick = { onSelectGroup(index) },
+                                        label = { Text(groups[index].title, maxLines = 1) },
+                                    )
+                                }
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            groups[safeIndex].tags.forEach { tag ->
+                                val key = canonicalTagKey(tag)
+                                val isExc = key in excludedKeys
+                                val isInc = key in selectedKeys
+                                FilterChip(
+                                    selected = if (pickAsExcluded) isExc else isInc,
+                                    onClick = { onToggleTag(tag) },
+                                    label = {
+                                        Text(
+                                            if (isExc) "× $tag" else tag,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BlockedTagsDialog(
+    blockedTags: List<String>,
+    onAdd: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var draft by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("全局屏蔽标签") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "命中任意屏蔽标签的作品在标签搜索中会自动过滤掉。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        placeholder = { Text("输入要屏蔽的标签", maxLines = 1) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            onAdd(draft)
+                            draft = ""
+                        },
+                        enabled = draft.isNotBlank(),
+                    ) { Text("添加") }
+                }
+                if (blockedTags.isEmpty()) {
+                    Text("暂未设置全局屏蔽标签", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        blockedTags.forEach { tag ->
+                            InputChip(
+                                selected = true,
+                                onClick = { onRemove(tag) },
+                                label = { Text(tag, maxLines = 1) },
+                                trailingIcon = { Glyph(Symbol.Clear, Modifier.size(16.dp)) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = if (blockedTags.isNotEmpty()) {
+            { TextButton(onClick = onClear) { Text("全部清空") } }
+        } else null,
+        confirmButton = { TextButton(onClick = onClose) { Text("完成") } },
+    )
 }
 
 @Composable
@@ -249,6 +819,7 @@ internal fun DetailScreen(
     onDownload: (ComicDetail) -> Unit,
     onFavorite: (ComicSummary) -> Unit,
     onTag: (String) -> Unit,
+    onAuthor: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     CenteredContent(modifier) {
@@ -299,7 +870,37 @@ internal fun DetailScreen(
                                     style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.Bold,
                                 )
-                                ComicMeta(comic.summary)
+                                val authors = remember(comic.summary.author) {
+                                    comic.summary.author.split("·").map(String::trim).filter(String::isNotEmpty).distinct()
+                                }
+                                if (authors.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        authors.forEach { authorName ->
+                                            Surface(
+                                                onClick = { onAuthor(authorName) },
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                shape = MaterialTheme.shapes.small,
+                                            ) {
+                                                Text(
+                                                    "作者 · $authorName",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "JM${comic.summary.id}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                         }
                     }
@@ -554,6 +1155,7 @@ internal fun ComicCard(
     onManage: (() -> Unit)? = null,
     manageEnabled: Boolean = true,
     favorite: FavoriteCardActions? = null,
+    highlightedTags: Set<String> = emptySet(),
     onClick: () -> Unit,
 ) {
     GlassSurface(
@@ -571,6 +1173,9 @@ internal fun ComicCard(
                 Text(comic.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 ComicMeta(comic)
+                if (comic.tags.isNotEmpty()) {
+                    ComicTagStrip(comic.tags, highlightedTags)
+                }
                 favorite?.bookmark?.let { FavoriteReadingLabel(it) }
                 favorite?.update?.let { FavoriteUpdateLabel(it) }
             }
@@ -581,6 +1186,42 @@ internal fun ComicCard(
                 favorite?.onResume == null && favorite?.onDownloadUpdate == null ->
                     Glyph(Symbol.Forward, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+    }
+}
+
+@Composable
+internal fun ComicTagStrip(tags: List<String>, highlightedKeys: Set<String>, maxVisible: Int = 6) {
+    val visible = tags.take(maxVisible)
+    val overflow = tags.size - visible.size
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        visible.forEach { tag ->
+            val matched = canonicalTagKey(tag) in highlightedKeys
+            Surface(
+                color = if (matched) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = if (matched) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                shape = MaterialTheme.shapes.small,
+            ) {
+                Text(
+                    tag,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (matched) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+        if (overflow > 0) {
+            Text(
+                "+$overflow",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+            )
         }
     }
 }

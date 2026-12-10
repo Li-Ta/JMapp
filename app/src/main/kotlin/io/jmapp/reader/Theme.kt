@@ -73,15 +73,24 @@ internal val ClassicDarkScheme = darkColorScheme(
     outlineVariant = Color(0xFF3A483E),
 )
 
+internal val LocalDarkTheme = androidx.compose.runtime.compositionLocalOf { false }
+
 @Composable
-internal fun JMTheme(style: UiStyle = UiStyle.Default, content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+internal fun JMTheme(
+    style: UiStyle = UiStyle.Default,
+    themeMode: ThemeMode = ThemeMode.System,
+    content: @Composable () -> Unit,
+) {
+    val dark = themeMode.isDark(isSystemInDarkTheme())
     val palette = remember(style, dark) { style.colorScheme(dark) }
     val classicBackground = colorResource(R.color.jmapp_window_background)
     val scheme = remember(style, palette, classicBackground) {
         if (style == UiStyle.Classic) palette.copy(background = classicBackground) else palette
     }
-    androidx.compose.runtime.CompositionLocalProvider(LocalUiStyle provides style) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalUiStyle provides style,
+        LocalDarkTheme provides dark,
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             shapes = Shapes(

@@ -43,7 +43,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +69,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -151,7 +151,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val appearance by readerModel.appearance.collectAsStateWithLifecycle()
-            JMTheme(style = appearance.uiStyle) {
+            JMTheme(style = appearance.uiStyle, themeMode = appearance.themeMode) {
                 JMApp(window, readerModel, viewModel(), openDownloadRequests, app.updates, updateDownloads)
             }
         }
@@ -259,13 +259,68 @@ private fun JMApp(
         installAllowed = context.packageManager.canRequestPackageInstalls()
         updates.check()
     }
-    val searchScroll = rememberLazyListState()
+    val searchScroll = rememberLazyGridState()
     val snackbar = remember { SnackbarHostState() }
     var showCache by rememberSaveable { mutableStateOf(false) }
     var showReadingBackup by rememberSaveable { mutableStateOf(false) }
+    var showBlockedTags by rememberSaveable { mutableStateOf(false) }
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
+    var showNetworkRoutes by rememberSaveable { mutableStateOf(false) }
     var showChapters by rememberSaveable { mutableStateOf(false) }
     var downloadComic by remember { mutableStateOf<ComicDetail?>(null) }
     var favoriteUpdatesOnly by rememberSaveable { mutableStateOf(false) }
+    var lockInitialized by rememberSaveable { mutableStateOf(false) }
+    var appLocked by rememberSaveable { mutableStateOf(false) }
+    var lastPausedAt by rememberSaveable { mutableLongStateOf(0L) }
+    val dark = LocalDarkTheme.current
+
+    LaunchedEffect(appearance.privacyLockEnabled) {
+        if (!lockInitialized) {
+            lockInitialized = true
+            if (appearance.privacyLockEnabled) appLocked = true
+        } else if (!appearance.privacyLockEnabled) {
+            appLocked = false
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        lastPausedAt = android.os.SystemClock.elapsedRealtime()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        if (appearance.privacyLockEnabled && lastPausedAt > 0L &&
+            android.os.SystemClock.elapsedRealtime() - lastPausedAt >= 15_000L
+        ) {
+            appLocked = true
+        }
+    }
+    DisposableEffect(window, dark) {
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        bars.isAppearanceLightStatusBars = !dark
+        bars.isAppearanceLightNavigationBars = !dark
+        onDispose {}
+    }
+    DisposableEffect(window, appearance.privacyScreenSecure) {
+        if (appearance.privacyScreenSecure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {}
+    }
+    DisposableEffect(window, reader != null, appearance.readerBrightness) {
+        val params = window.attributes
+        val brightness = appearance.readerBrightness
+        params.screenBrightness = if (reader != null && brightness != null) {
+            brightness
+        } else {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        window.attributes = params
+        onDispose {
+            val reset = window.attributes
+            reset.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = reset
+        }
+    }
     val askDownloadNotifications: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shouldAskForDownloadNotifications(context)) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -335,7 +390,9 @@ private fun JMApp(
                             }
                         },
                     )
-                    is Screen.Browse.Search -> AppBar("搜索", onBack = model::goBack)
+                    is Screen.Browse.Search -> AppBar("搜索", onBack = model::goBack, action = {
+                        LayoutPicker(appearance.catalog, model::selectCatalogLayout)
+                    })
                     Screen.Browse.History -> AppBar("续读记录", onBack = model::goBack)
                     Screen.Browse.Favorites -> AppBar("收藏", onBack = goBack, action = {
                         LayoutPicker(appearance.catalog, model::selectCatalogLayout)
@@ -390,18 +447,51 @@ private fun JMApp(
         when (val screen = destination) {
             Screen.Browse.Main -> when (tab) {
                 MainTab.Home -> {
+                    val homeFeed by model.homeFeed.collectAsStateWithLifecycle()
                     val recommendations by model.recommendations.collectAsStateWithLifecycle()
-                    HomeScreen(recommendations, appearance.catalog, recent.firstOrNull(), model::showSearch, model::refreshHome,
-                        { model.showDetail(it) }, openProgress, modifier)
+                    val weeklyPicks by model.weeklyPicks.collectAsStateWithLifecycle()
+                    val serialization by model.serialization.collectAsStateWithLifecycle()
+                    val promotes by model.promotes.collectAsStateWithLifecycle()
+                    HomeScreen(
+                        feed = homeFeed,
+                        recommendations = recommendations,
+                        weeklyPicks = weeklyPicks,
+                        serialization = serialization,
+                        promotes = promotes,
+                        layout = appearance.catalog,
+                        latest = recent.firstOrNull(),
+                        onSelectFeed = model::selectHomeFeed,
+                        onSelectWeeklyIssue = model::loadWeeklyPicks,
+                        onReloadWeekly = { model.loadWeeklyPicks((weeklyPicks as? LoadState.Ready)?.data?.selectedIssueId) },
+                        onLoadMoreSerialization = { model.loadSerialization(reset = false) },
+                        onReloadSerialization = { model.loadSerialization(reset = true) },
+                        onReloadPromotes = model::loadPromotes,
+                        onSearch = model::showSearch,
+                        onRefresh = model::refreshHome,
+                        onComic = { model.showDetail(it) },
+                        onContinue = openProgress,
+                        modifier = modifier,
+                    )
                 }
                 MainTab.Categories -> {
                     val categories by model.categories.collectAsStateWithLifecycle()
                     val category by model.category.collectAsStateWithLifecycle()
-                    CategoriesScreen(categories, category, appearance.catalog, model::loadCategories, model::selectCategory,
-                        model::loadMoreCategory, { model.showDetail(it) }, modifier)
+                    CategoriesScreen(
+                        categories = categories,
+                        selected = category,
+                        layout = appearance.catalog,
+                        onReload = model::loadCategories,
+                        onSelect = model::selectCategory,
+                        onSortOrder = model::setCategorySortOrder,
+                        onTimeRange = model::setCategoryTimeRange,
+                        onLoadMore = model::loadMoreCategory,
+                        onComic = { model.showDetail(it) },
+                        modifier = modifier,
+                    )
                 }
                 MainTab.Profile -> {
                     val account by accountModel.state.collectAsStateWithLifecycle()
+                    val blockedTags by model.blockedTags.collectAsStateWithLifecycle()
                     val accountId = account.account?.id
                     val lifecycle = LocalLifecycleOwner.current.lifecycle
                     LaunchedEffect(lifecycle, accountId) {
@@ -414,8 +504,13 @@ private fun JMApp(
                         state = account,
                         latest = recent.firstOrNull(),
                         uiStyle = appearance.uiStyle,
+                        themeMode = appearance.themeMode,
+                        blockedTagsCount = blockedTags.size,
+                        privacyLockEnabled = appearance.privacyLockEnabled,
+                        privacyScreenSecure = appearance.privacyScreenSecure,
                         onToggleLiquidUi = model::setLiquidUiEnabled,
                         onSelectUiStyle = model::selectUiStyle,
+                        onSelectThemeMode = model::selectThemeMode,
                         onSignIn = accountModel::signIn,
                         onSignOut = accountModel::signOut,
                         onClearExpiredSession = accountModel::clearExpiredSession,
@@ -424,9 +519,15 @@ private fun JMApp(
                         onFavorites = model::showFavorites,
                         onFollowUpdates = model::showFollowUpdates,
                         onHistory = model::showHistory,
+                        onBlockedTags = { showBlockedTags = true },
                         onReadingBackup = { showReadingBackup = true },
                         onDownloads = model::showDownloads,
                         onCache = { showCache = true },
+                        onPrivacy = { showPrivacy = true },
+                        onNetworkRoutes = {
+                            showNetworkRoutes = true
+                            model.inspectDomains(reprobe = false)
+                        },
                         onAbout = model::showAbout,
                         onContinue = openProgress,
                         modifier = modifier,
@@ -435,14 +536,36 @@ private fun JMApp(
             }
             is Screen.Browse.Search -> {
                 val search by model.search.collectAsStateWithLifecycle()
+                val tagCatalog by model.tagCatalog.collectAsStateWithLifecycle()
+                val tagPresets by model.tagPresets.collectAsStateWithLifecycle()
+                val blockedTags by model.blockedTags.collectAsStateWithLifecycle()
                 val searches by model.recentSearches.collectAsStateWithLifecycle()
                 SearchScreen(
                     state = search,
+                    layout = appearance.catalog,
+                    tagCatalog = tagCatalog,
+                    tagPresets = tagPresets,
+                    blockedTags = blockedTags,
                     recent = recent.firstOrNull(),
                     searches = searches,
-                    scroll = if (screen.returnTo == null) searchScroll else rememberLazyListState(),
+                    scroll = if (screen.returnTo == null) searchScroll else rememberLazyGridState(),
+                    onModeChange = model::selectSearchMode,
                     onChange = model::editSearch,
                     onSearch = model::submitSearch,
+                    onSortOrder = model::setSearchSortOrder,
+                    onTimeRange = model::setSearchTimeRange,
+                    onToggleTag = model::toggleSearchTag,
+                    onToggleExcludedTag = model::toggleExcludedTag,
+                    onAddTagsFromDraft = model::addSearchTagsFromDraft,
+                    onRemoveTag = model::removeSearchTag,
+                    onRemoveExcludedTag = model::removeExcludedTag,
+                    onClearSelectedTags = model::clearSelectedTags,
+                    onTagMatchMode = model::setTagMatchMode,
+                    onSavePreset = { model.saveCurrentTagPreset() },
+                    onApplyPreset = model::applyTagPreset,
+                    onDeletePreset = model::deleteTagPreset,
+                    onManageBlockedTags = { showBlockedTags = true },
+                    onReloadTagCatalog = { model.loadTagCatalog(force = true) },
                     onRecentSearch = model::startSearch,
                     onClearSearches = model::clearSearchHistory,
                     onComic = { model.showDetail(it) },
@@ -671,6 +794,7 @@ private fun JMApp(
                     onDownload = { downloadComic = it },
                     onFavorite = accountModel::editFavorite,
                     onTag = model::searchTag,
+                    onAuthor = model::searchAuthor,
                     modifier = modifier,
                 )
             }
@@ -685,6 +809,14 @@ private fun JMApp(
                         state = pages,
                         width = readerPreferences.width ?: appearance.defaultReaderWidth,
                         mode = readerPreferences.mode,
+                        warmFilter = appearance.readerWarmFilter,
+                        dimFilter = appearance.readerDimFilter,
+                        autoScrollSpeed = appearance.autoScrollSpeed,
+                        onCycleAutoScrollSpeed = {
+                            val values = AutoScrollSpeed.entries
+                            val next = values[(values.indexOf(appearance.autoScrollSpeed) + 1) % values.size]
+                            model.setAutoScrollSpeed(next)
+                        },
                         canPrefetchChapter = canPrefetch,
                         saveMessage = saveMessage,
                         onRetry = { model.loadChapter(screen) },
@@ -715,6 +847,13 @@ private fun JMApp(
                 selectedTab = tab,
                 onSelect = model::selectTab,
                 modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+        if (appLocked && appearance.privacyLockEnabled) {
+            BackHandler(enabled = true) {}
+            PrivacyLockOverlay(
+                pinHash = appearance.privacyPinHash,
+                onUnlocked = { appLocked = false },
             )
         }
     }
@@ -768,7 +907,38 @@ private fun JMApp(
             onMode = { model.setReaderMode(readerComicId, it) },
             onVolume = model::setVolumeKeyScroll,
             onKeepAwake = model::setKeepReaderAwake,
+            onBrightness = model::setReaderBrightness,
+            onWarmFilter = model::setReaderWarmFilter,
+            onDimFilter = model::setReaderDimFilter,
+            onAutoScrollSpeed = model::setAutoScrollSpeed,
             onClose = { showReaderSettings = false },
+        )
+    }
+    if (showBlockedTags) {
+        val blockedTags by model.blockedTags.collectAsStateWithLifecycle()
+        BlockedTagsDialog(
+            blockedTags = blockedTags,
+            onAdd = model::addBlockedTags,
+            onRemove = model::removeBlockedTag,
+            onClear = model::clearBlockedTags,
+            onClose = { showBlockedTags = false },
+        )
+    }
+    if (showPrivacy) {
+        PrivacySettingsDialog(
+            appearance = appearance,
+            onScreenSecure = model::setPrivacyScreenSecure,
+            onSetLock = model::setPrivacyLock,
+            onClose = { showPrivacy = false },
+        )
+    }
+    if (showNetworkRoutes) {
+        val domains by model.domains.collectAsStateWithLifecycle()
+        NetworkRoutesDialog(
+            state = domains,
+            onReprobe = { model.inspectDomains(reprobe = true) },
+            onSelect = model::selectDomain,
+            onClose = { showNetworkRoutes = false },
         )
     }
     val update = updateState.prompt
@@ -863,7 +1033,7 @@ private fun AppBar(
     action: (@Composable () -> Unit)? = null,
 ) {
     val style = LocalUiStyle.current
-    val dark = isSystemInDarkTheme()
+    val dark = LocalDarkTheme.current
     val scheme = MaterialTheme.colorScheme
     val barContent: @Composable () -> Unit = {
         Column(

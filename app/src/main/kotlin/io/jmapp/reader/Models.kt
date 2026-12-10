@@ -8,6 +8,7 @@ internal data class ComicSummary(
     val title: String,
     val author: String,
     val cover: String?,
+    val tags: List<String> = emptyList(),
 )
 
 internal data class ComicDetail(
@@ -29,7 +30,41 @@ internal class MangaPage(
 
 internal data class ComicCategory(val id: String, val title: String, val code: String, val searchBySlug: Boolean)
 
-internal data class SearchPage(val entries: List<ComicSummary>, val hasNext: Boolean)
+internal enum class HomeFeed(val title: String) {
+    Recommend("推荐"),
+    Weekly("每周必看"),
+    Serialization("连载更新"),
+    Promote("精选专题"),
+}
+
+internal data class WeeklyPickIssue(val id: String, val title: String, val time: String)
+
+internal data class WeeklyPicksData(
+    val issues: List<WeeklyPickIssue>,
+    val selectedIssueId: String?,
+    val comics: List<ComicSummary>,
+)
+
+internal data class PromoteSection(
+    val id: String,
+    val title: String,
+    val comics: List<ComicSummary>,
+)
+
+internal data class DomainNode(
+    val host: String,
+    val latencyMs: Int?,
+    val reachable: Boolean,
+    val active: Boolean,
+)
+
+internal data class SearchPage(
+    val entries: List<ComicSummary>,
+    val hasNext: Boolean,
+    val nextPage: Int? = null,
+    val recallPlan: TagRecallPlan? = null,
+    val scannedPages: Int = 1,
+)
 
 internal data class ReadingPosition(
     val pageIndex: Int = 0,

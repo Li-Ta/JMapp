@@ -26,6 +26,8 @@ class UiStyleTest {
         assertEquals(6, UiStyle.entries.size)
         assertEquals(5, UiStyle.LiquidStyles.size)
         assertTrue(UiStyle.LiquidStyles.all(UiStyle::isLiquid))
+        assertTrue(UiStyle.LiquidStyles.all { it.shortTitle.isNotBlank() })
+        assertEquals(5, UiStyle.LiquidStyles.map(UiStyle::shortTitle).toSet().size)
         assertFalse(UiStyle.Classic.isLiquid)
         assertEquals(UiStyle.Default, UiStyle.fromName(null))
         assertEquals(UiStyle.Default, UiStyle.fromName("unknown"))
@@ -50,5 +52,24 @@ class UiStyleTest {
                 assertTrue("$style $label onPrimaryContainer/primaryContainer >= 4.5", contrast(scheme.onPrimaryContainer, scheme.primaryContainer) >= 4.5)
             }
         }
+    }
+
+    @Test
+    fun themeModeReaderModeAndPrivacyPinWork() {
+        assertTrue(ThemeMode.System.isDark(true))
+        assertFalse(ThemeMode.System.isDark(false))
+        assertFalse(ThemeMode.Light.isDark(true))
+        assertTrue(ThemeMode.Dark.isDark(false))
+        assertEquals(ThemeMode.Dark, ThemeMode.fromName("Dark"))
+        assertEquals(ThemeMode.System, ThemeMode.fromName("unknown"))
+
+        assertFalse(ReaderMode.Vertical.isHorizontal)
+        assertTrue(ReaderMode.Horizontal.isHorizontal)
+        assertTrue(ReaderMode.HorizontalRtl.isHorizontal)
+
+        val hash = hashPrivacyPin("2580")
+        assertTrue(verifyPrivacyPin("2580", hash))
+        assertFalse(verifyPrivacyPin("0000", hash))
+        assertFalse(verifyPrivacyPin("2580", null))
     }
 }

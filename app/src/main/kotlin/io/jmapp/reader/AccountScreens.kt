@@ -3,7 +3,6 @@ package io.jmapp.reader
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,8 +52,13 @@ internal fun ProfileScreen(
     state: AccountState,
     latest: ReadingProgress?,
     uiStyle: UiStyle,
+    themeMode: ThemeMode,
+    blockedTagsCount: Int,
+    privacyLockEnabled: Boolean,
+    privacyScreenSecure: Boolean,
     onToggleLiquidUi: (Boolean) -> Unit,
     onSelectUiStyle: (UiStyle) -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit,
     onSignIn: (String, String, Boolean) -> Unit,
     onSignOut: () -> Unit,
     onClearExpiredSession: () -> Unit,
@@ -63,9 +67,12 @@ internal fun ProfileScreen(
     onFavorites: () -> Unit,
     onFollowUpdates: () -> Unit,
     onHistory: () -> Unit,
+    onBlockedTags: () -> Unit,
     onReadingBackup: () -> Unit,
     onDownloads: () -> Unit,
     onCache: () -> Unit,
+    onPrivacy: () -> Unit,
+    onNetworkRoutes: () -> Unit,
     onAbout: () -> Unit,
     onContinue: (ReadingProgress) -> Unit,
     modifier: Modifier = Modifier,
@@ -108,6 +115,12 @@ internal fun ProfileScreen(
                         ProfileGroupEntry(Symbol.Calendar, "追更总览", "关注漫画的更新提醒", onFollowUpdates),
                         ProfileGroupEntry(Symbol.History, "续读记录", "历史阅读进度列表", onHistory),
                         ProfileGroupEntry(Symbol.Folder, "离线下载", "已保存到本地的章节", onDownloads),
+                        ProfileGroupEntry(
+                            Symbol.Clear,
+                            "全局屏蔽标签",
+                            if (blockedTagsCount > 0) "已屏蔽 $blockedTagsCount 个标签" else "自动过滤不想看的题材标签",
+                            onBlockedTags,
+                        ),
                     ),
                 )
             }
@@ -116,17 +129,27 @@ internal fun ProfileScreen(
                     ProfileSectionTitle("外观与界面")
                     UiModeAppearanceCard(
                         current = uiStyle,
+                        themeMode = themeMode,
                         onToggleLiquid = onToggleLiquidUi,
                         onSelectStyle = onSelectUiStyle,
+                        onSelectThemeMode = onSelectThemeMode,
                     )
                 }
             }
             item(key = "profile-data-group") {
+                val privacySummary = when {
+                    privacyLockEnabled && privacyScreenSecure -> "应用锁与防截屏已开启"
+                    privacyLockEnabled -> "应用隐私锁已开启"
+                    privacyScreenSecure -> "防截屏与多任务隐藏已开启"
+                    else -> "应用锁、防截屏与多任务保护"
+                }
                 ProfileGroup(
                     title = "数据与关于",
                     entries = listOf(
                         ProfileGroupEntry(Symbol.Book, "阅读备份", "导出或导入阅读记录与设置", onReadingBackup),
                         ProfileGroupEntry(Symbol.Grid, "阅读缓存", "查看缓存占用与清理上限", onCache),
+                        ProfileGroupEntry(Symbol.Profile, "隐私与安全", privacySummary, onPrivacy),
+                        ProfileGroupEntry(Symbol.Search, "网络线路", "节点测速诊断与一键切换", onNetworkRoutes),
                         ProfileGroupEntry(Symbol.Info, "关于 JMapp", "版本信息与检查更新", onAbout),
                     ),
                 )
@@ -295,7 +318,7 @@ private fun ProfileGroup(
     entries: List<ProfileGroupEntry>,
 ) {
     val isLiquid = LocalUiStyle.current.isLiquid
-    val dark = isSystemInDarkTheme()
+    val dark = LocalDarkTheme.current
     val dividerColor = if (isLiquid) {
         if (dark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.58f)
     } else {
@@ -370,7 +393,7 @@ private fun ProfileAccountCard(
     onClearExpiredSession: () -> Unit,
 ) {
     val isLiquid = LocalUiStyle.current.isLiquid
-    val dark = isSystemInDarkTheme()
+    val dark = LocalDarkTheme.current
     val daily = state.daily
     val status = (daily as? DailyCheckInState.Ready)?.status
     val failure = daily as? DailyCheckInState.Failed

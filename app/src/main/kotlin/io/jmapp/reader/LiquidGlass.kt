@@ -10,10 +10,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -72,6 +69,7 @@ import kotlin.math.abs
  */
 internal enum class UiStyle(
     val title: String,
+    val shortTitle: String,
     val subtitle: String,
     val isLiquid: Boolean,
     val lightOrb1: Color,
@@ -83,6 +81,7 @@ internal enum class UiStyle(
 ) {
     Classic(
         title = "原版经典",
+        shortTitle = "经典",
         subtitle = "经典绿韵 · 原版排版",
         isLiquid = false,
         lightOrb1 = Color(0x49B7C9A2),
@@ -94,6 +93,7 @@ internal enum class UiStyle(
     ),
     Aurora(
         title = "极光翡翠",
+        shortTitle = "极光",
         subtitle = "北欧琉璃 · 冰川湖青",
         isLiquid = true,
         lightOrb1 = Color(0x6A44D6B2),
@@ -105,6 +105,7 @@ internal enum class UiStyle(
     ),
     Glacier(
         title = "冰川清透",
+        shortTitle = "冰川",
         subtitle = "极简水晶 · 冰湖蔚蓝",
         isLiquid = true,
         lightOrb1 = Color(0x7056B4FF),
@@ -116,6 +117,7 @@ internal enum class UiStyle(
     ),
     Rose(
         title = "晨露桃金",
+        shortTitle = "桃金",
         subtitle = "珍珠霞粉 · 香槟杏金",
         isLiquid = true,
         lightOrb1 = Color(0x6EFF88AD),
@@ -127,6 +129,7 @@ internal enum class UiStyle(
     ),
     Lavender(
         title = "暮光薰衣草",
+        shortTitle = "薰衣草",
         subtitle = "梦幻紫晶 · 虹彩流光",
         isLiquid = true,
         lightOrb1 = Color(0x6E9E7AFF),
@@ -138,6 +141,7 @@ internal enum class UiStyle(
     ),
     Amber(
         title = "黑曜鎏金",
+        shortTitle = "黑曜",
         subtitle = "暖玉琉璃 · 琥珀古铜",
         isLiquid = true,
         lightOrb1 = Color(0x6AF5B85B),
@@ -408,7 +412,7 @@ internal fun Modifier.liquidGlass(
 @Composable
 internal fun LiquidAuroraBackdrop(style: UiStyle, modifier: Modifier = Modifier) {
     if (!style.isLiquid) return
-    val dark = isSystemInDarkTheme()
+    val dark = LocalDarkTheme.current
     val scheme = MaterialTheme.colorScheme
     val orb1 = if (dark) style.darkOrb1 else style.lightOrb1
     val orb2 = if (dark) style.darkOrb2 else style.lightOrb2
@@ -472,7 +476,7 @@ internal fun GlassSurface(
     }
     val shape = RoundedCornerShape(cornerRadius)
 
-    val dark = isSystemInDarkTheme()
+    val dark = LocalDarkTheme.current
     val scheme = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -515,7 +519,7 @@ internal fun LiquidBottomBar(
     onSelect: (MainTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalDarkTheme.current
     val scheme = MaterialTheme.colorScheme
     val tabs = MainTab.entries
     val targetIndex = tabs.indexOf(selectedTab).coerceAtLeast(0).toFloat()
@@ -611,95 +615,117 @@ internal fun LiquidBottomBar(
 }
 
 /**
- * 个人中心「外观与界面」统一控制区：
- * 支持一键在「原版经典」排版与「液态玻璃」排版间切换，并在液态玻璃模式下紧凑挑选 5 套极光配色。
+ * 个人中心「外观与界面」紧凑控制区：
+ * 单行完成「经典 / 液态」切换，液态模式下 5 套配色同屏全部展示，无需横滑。
  */
 @Composable
 internal fun UiModeAppearanceCard(
     current: UiStyle,
+    themeMode: ThemeMode,
     onToggleLiquid: (Boolean) -> Unit,
     onSelectStyle: (UiStyle) -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalDarkTheme.current
     val scheme = MaterialTheme.colorScheme
     val isLiquid = current.isLiquid
 
     GlassSurface(
         modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 20.dp,
+        cornerRadius = 18.dp,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text("界面排版与风格", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (isLiquid) current.title else "原版松绿",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // 紧凑型 原版经典 / 液态玻璃 切换胶囊
+                Surface(
+                    color = if (isLiquid) {
+                        if (dark) Color.White.copy(alpha = 0.08f) else scheme.surfaceVariant.copy(alpha = 0.62f)
+                    } else {
+                        scheme.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(11.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        ModeSegmentButton(
+                            title = "经典",
+                            selected = !isLiquid,
+                            isLiquidHost = isLiquid,
+                            onClick = { if (isLiquid) onToggleLiquid(false) },
+                        )
+                        ModeSegmentButton(
+                            title = "液态",
+                            selected = isLiquid,
+                            isLiquidHost = isLiquid,
+                            onClick = { if (!isLiquid) onToggleLiquid(true) },
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("界面排版与风格", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        if (isLiquid) "液态玻璃 · ${current.title}" else "原版经典 · 传统松绿排版",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // 原版经典 / 液态玻璃 一键分段切换器
-            val trackShape = RoundedCornerShape(14.dp)
-            Surface(
-                color = if (isLiquid) {
-                    if (dark) Color.White.copy(alpha = 0.08f) else scheme.surfaceVariant.copy(alpha = 0.62f)
-                } else {
-                    scheme.surfaceVariant
-                },
-                shape = trackShape,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Text("明暗模式", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                Surface(
+                    color = if (isLiquid) {
+                        if (dark) Color.White.copy(alpha = 0.08f) else scheme.surfaceVariant.copy(alpha = 0.62f)
+                    } else {
+                        scheme.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(10.dp),
                 ) {
-                    ModeSegmentButton(
-                        title = "原版经典",
-                        selected = !isLiquid,
-                        isLiquidHost = isLiquid,
-                        onClick = { if (isLiquid) onToggleLiquid(false) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    ModeSegmentButton(
-                        title = "液态玻璃",
-                        selected = isLiquid,
-                        isLiquidHost = isLiquid,
-                        onClick = { if (!isLiquid) onToggleLiquid(true) },
-                        modifier = Modifier.weight(1f),
-                    )
+                    Row(
+                        modifier = Modifier.padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        for (mode in ThemeMode.entries) {
+                            ModeSegmentButton(
+                                title = mode.title,
+                                selected = themeMode == mode,
+                                isLiquidHost = isLiquid,
+                                onClick = { onSelectThemeMode(mode) },
+                            )
+                        }
+                    }
                 }
             }
 
             AnimatedVisibility(visible = isLiquid) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "液态配色",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSurfaceVariant,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        UiStyle.LiquidStyles.forEach { preset ->
-                            LiquidPalettePill(
-                                style = preset,
-                                selected = preset == current,
-                                dark = dark,
-                                onClick = { onSelectStyle(preset) },
-                            )
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    UiStyle.LiquidStyles.forEach { preset ->
+                        LiquidPaletteChip(
+                            style = preset,
+                            selected = preset == current,
+                            dark = dark,
+                            onClick = { onSelectStyle(preset) },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -716,15 +742,13 @@ private fun ModeSegmentButton(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
-    val shape = RoundedCornerShape(10.dp)
+    val dark = LocalDarkTheme.current
+    val shape = RoundedCornerShape(8.dp)
     val interaction = remember { MutableInteractionSource() }
     val bgModifier = when {
         selected && isLiquidHost -> Modifier
             .clip(shape)
-            .liquidGlass(LiquidMaterial.Lens, 10.dp, scheme, dark)
-        selected -> Modifier
-            .clip(shape)
+            .liquidGlass(LiquidMaterial.Lens, 8.dp, scheme, dark)
         else -> Modifier.clip(shape)
     }
     val containerColor = when {
@@ -747,12 +771,12 @@ private fun ModeSegmentButton(
             ),
     ) {
         Box(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
             )
@@ -761,44 +785,48 @@ private fun ModeSegmentButton(
 }
 
 @Composable
-private fun LiquidPalettePill(
+private fun LiquidPaletteChip(
     style: UiStyle,
     selected: Boolean,
     dark: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val previewScheme = remember(style, dark) { style.colorScheme(dark) }
     val hostScheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(12.dp)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
+        targetValue = if (pressed) 0.95f else 1f,
         animationSpec = spring(dampingRatio = 0.5f, stiffness = 450f),
-        label = "palettePillPress",
+        label = "paletteChipPress",
     )
 
     Surface(
         color = if (selected) {
-            if (dark) hostScheme.primaryContainer.copy(alpha = 0.52f) else hostScheme.primaryContainer.copy(alpha = 0.72f)
+            if (dark) hostScheme.primaryContainer.copy(alpha = 0.54f) else hostScheme.primaryContainer.copy(alpha = 0.76f)
         } else {
-            if (dark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.52f)
+            if (dark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.48f)
         },
         border = BorderStroke(
-            width = if (selected) 1.4.dp else 0.8.dp,
-            color = if (selected) hostScheme.primary else hostScheme.outlineVariant.copy(alpha = 0.6f),
+            width = if (selected) 1.3.dp else 0.7.dp,
+            color = if (selected) hostScheme.primary else hostScheme.outlineVariant.copy(alpha = 0.55f),
         ),
         shape = shape,
-        modifier = Modifier
+        modifier = modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
-            .semantics { this.selected = selected }
+            .semantics {
+                this.selected = selected
+                contentDescription = style.title
+            }
             .clickable(interactionSource = interaction, indication = null, role = Role.RadioButton, onClick = onClick),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Canvas(Modifier.size(18.dp).clip(CircleShape)) {
                 drawRect(previewScheme.background)
@@ -816,11 +844,12 @@ private fun LiquidPalettePill(
                 )
             }
             Text(
-                text = style.title,
-                style = MaterialTheme.typography.labelMedium,
+                text = style.shortTitle,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected) hostScheme.primary else hostScheme.onSurface,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

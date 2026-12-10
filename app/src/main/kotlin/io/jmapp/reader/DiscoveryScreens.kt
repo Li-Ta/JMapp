@@ -4,6 +4,7 @@ package io.jmapp.reader
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -15,9 +16,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -25,7 +30,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -34,9 +43,19 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun HomeScreen(
+    feed: HomeFeed,
     recommendations: RecommendationsState,
+    weeklyPicks: LoadState<WeeklyPicksData>?,
+    serialization: SerializationState,
+    promotes: LoadState<List<PromoteSection>>?,
     layout: CatalogLayout,
     latest: ReadingProgress?,
+    onSelectFeed: (HomeFeed) -> Unit,
+    onSelectWeeklyIssue: (String) -> Unit,
+    onReloadWeekly: () -> Unit,
+    onLoadMoreSerialization: () -> Unit,
+    onReloadSerialization: () -> Unit,
+    onReloadPromotes: () -> Unit,
     onSearch: () -> Unit,
     onRefresh: () -> Unit,
     onComic: (String) -> Unit,
@@ -59,7 +78,7 @@ internal fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Glyph(Symbol.Search)
-                    Text("搜索漫画、JM 编号或链接", modifier = Modifier.weight(1f))
+                    Text("搜索漫画、标签、作者或链接", modifier = Modifier.weight(1f))
                     Glyph(Symbol.Forward, Modifier.size(20.dp))
                 }
             }
@@ -72,35 +91,143 @@ internal fun HomeScreen(
                 }
             }
         }
-        item(key = "home-recommendations", contentType = "heading", span = { GridItemSpan(maxLineSpan) }) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("推荐漫画", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                if (recommendations.comics.isNotEmpty()) {
-                    TextButton(onClick = onRefresh, enabled = !recommendations.refreshing) {
-                        Text(if (recommendations.refreshing) "刷新中" else "换一批")
+        item(key = "home-feed-tabs", contentType = "feed-tabs", span = { GridItemSpan(maxLineSpan) }) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(HomeFeed.entries, key = HomeFeed::name) { entry ->
+                    FilterChip(
+                        selected = feed == entry,
+                        onClick = { onSelectFeed(entry) },
+                        label = { Text(entry.title, maxLines = 1) },
+                    )
+                }
+            }
+        }
+        when (feed) {
+            HomeFeed.Recommend -> {
+                item(key = "home-recommendations", contentType = "heading", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("推荐漫画", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        if (recommendations.comics.isNotEmpty()) {
+                            TextButton(onClick = onRefresh, enabled = !recommendations.refreshing) {
+                                Text(if (recommendations.refreshing) "刷新中" else "换一批")
+                            }
+                        }
+                    }
+                }
+                val error = recommendations.error
+                if (error != null || recommendations.comics.isEmpty()) {
+                    item(key = "home-recommendations-status", contentType = "status", span = { GridItemSpan(maxLineSpan) }) {
+                        when {
+                            recommendations.refreshing -> LoadingPanel("正在加载推荐")
+                            error != null -> StatusPanel(
+                                if (recommendations.comics.isEmpty()) error else "刷新失败 · 显示上次推荐",
+                                "重试",
+                                onRefresh,
+                            )
+                            else -> StatusPanel("暂无推荐", "刷新", onRefresh)
+                        }
+                    }
+                }
+                comicEntries(recommendations.comics, layout, onComic)
+            }
+            HomeFeed.Weekly -> {
+                when (weeklyPicks) {
+                    null, LoadState.Loading -> item(key = "weekly-loading", span = { GridItemSpan(maxLineSpan) }) {
+                        LoadingPanel("正在加载每周必看")
+                    }
+                    is LoadState.Failed -> item(key = "weekly-error", span = { GridItemSpan(maxLineSpan) }) {
+                        StatusPanel(weeklyPicks.message, "重试", onReloadWeekly)
+                    }
+                    is LoadState.Ready -> {
+                        val data = weeklyPicks.data
+                        if (data.issues.isNotEmpty()) {
+                            item(key = "weekly-issues", span = { GridItemSpan(maxLineSpan) }) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(data.issues.take(15), key = WeeklyPickIssue::id) { issue ->
+                                        FilterChip(
+                                            selected = issue.id == data.selectedIssueId,
+                                            onClick = { onSelectWeeklyIssue(issue.id) },
+                                            label = { Text(issue.title, maxLines = 1) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (data.comics.isEmpty()) {
+                            item(key = "weekly-empty", span = { GridItemSpan(maxLineSpan) }) {
+                                StatusPanel("本期暂无每周必看漫画", "刷新", onReloadWeekly)
+                            }
+                        } else {
+                            comicEntries(data.comics, layout, onComic)
+                        }
+                    }
+                }
+            }
+            HomeFeed.Serialization -> {
+                item(key = "serial-heading", contentType = "heading", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("连载更新", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        TextButton(onClick = onReloadSerialization, enabled = !serialization.loading) {
+                            Text("刷新")
+                        }
+                    }
+                }
+                comicEntries(serialization.entries, layout, onComic)
+                item(key = "serial-footer", span = { GridItemSpan(maxLineSpan) }) {
+                    when {
+                        serialization.loading -> LoadingPanel("正在加载连载更新")
+                        serialization.error != null -> StatusPanel(serialization.error, "重试", onLoadMoreSerialization)
+                        serialization.entries.isEmpty() -> StatusPanel("暂无连载漫画", "刷新", onReloadSerialization)
+                        serialization.nextPage != null -> FilledTonalButton(
+                            onClick = onLoadMoreSerialization,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("加载更多") }
+                    }
+                }
+            }
+            HomeFeed.Promote -> {
+                when (promotes) {
+                    null, LoadState.Loading -> item(key = "promote-loading", span = { GridItemSpan(maxLineSpan) }) {
+                        LoadingPanel("正在加载精选专题")
+                    }
+                    is LoadState.Failed -> item(key = "promote-error", span = { GridItemSpan(maxLineSpan) }) {
+                        StatusPanel(promotes.message, "重试", onReloadPromotes)
+                    }
+                    is LoadState.Ready -> {
+                        if (promotes.data.isEmpty()) {
+                            item(key = "promote-empty", span = { GridItemSpan(maxLineSpan) }) {
+                                StatusPanel("暂无精选专题", "刷新", onReloadPromotes)
+                            }
+                        } else {
+                            promotes.data.forEach { section ->
+                                item(key = "promote-title-${section.id}", contentType = "heading", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        section.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
+                                comicEntries(
+                                    comics = section.comics.take(12),
+                                    layout = layout,
+                                    onOpen = onComic,
+                                    keyPrefix = "promote-${section.id}-",
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
-        val error = recommendations.error
-        if (error != null || recommendations.comics.isEmpty()) {
-            item(key = "home-recommendations-status", contentType = "status", span = { GridItemSpan(maxLineSpan) }) {
-                when {
-                    recommendations.refreshing -> LoadingPanel("正在加载推荐")
-                    error != null -> StatusPanel(
-                        if (recommendations.comics.isEmpty()) error else "刷新失败 · 显示上次推荐",
-                        "重试",
-                        onRefresh,
-                    )
-                    else -> StatusPanel("暂无推荐", "刷新", onRefresh)
-                }
-            }
-        }
-        comicEntries(recommendations.comics, layout, onComic)
     }
 }
 
@@ -111,6 +238,8 @@ internal fun CategoriesScreen(
     layout: CatalogLayout,
     onReload: () -> Unit,
     onSelect: (ComicCategory) -> Unit,
+    onSortOrder: (ComicSortOrder) -> Unit,
+    onTimeRange: (ComicTimeRange) -> Unit,
     onLoadMore: () -> Unit,
     onComic: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -123,7 +252,7 @@ internal fun CategoriesScreen(
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 7.dp),
                 ) {
                     items(categories.data, key = ComicCategory::id) { category ->
                         FilterChip(
@@ -133,7 +262,14 @@ internal fun CategoriesScreen(
                         )
                     }
                 }
-                key(selected.selected?.id, layout) {
+                SortAndTimeBar(
+                    sortOrder = selected.sortOrder,
+                    timeRange = selected.timeRange,
+                    onSortOrder = onSortOrder,
+                    onTimeRange = onTimeRange,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
+                )
+                key(selected.selected?.id, selected.sortOrder, selected.timeRange, layout) {
                     ComicGrid(layout, Modifier.weight(1f)) {
                         comicEntries(selected.entries, layout, onComic)
                         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -154,10 +290,70 @@ internal fun CategoriesScreen(
 }
 
 @Composable
-internal fun ComicGrid(layout: CatalogLayout, modifier: Modifier, content: LazyGridScope.() -> Unit) {
+internal fun SortAndTimeBar(
+    sortOrder: ComicSortOrder,
+    timeRange: ComicTimeRange,
+    onSortOrder: (ComicSortOrder) -> Unit,
+    onTimeRange: (ComicTimeRange) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showTimeMenu by remember { mutableStateOf(false) }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            FilterChip(
+                selected = sortOrder != ComicSortOrder.Latest,
+                onClick = { showSortMenu = true },
+                label = { Text("排序 · ${sortOrder.title}", maxLines = 1) },
+            )
+            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                ComicSortOrder.entries.forEach { order ->
+                    DropdownMenuItem(
+                        text = { Text(order.title) },
+                        onClick = {
+                            showSortMenu = false
+                            onSortOrder(order)
+                        },
+                    )
+                }
+            }
+        }
+        Box {
+            FilterChip(
+                selected = timeRange != ComicTimeRange.All,
+                onClick = { showTimeMenu = true },
+                label = { Text(timeRange.title, maxLines = 1) },
+            )
+            DropdownMenu(expanded = showTimeMenu, onDismissRequest = { showTimeMenu = false }) {
+                ComicTimeRange.entries.forEach { range ->
+                    DropdownMenuItem(
+                        text = { Text(range.title) },
+                        onClick = {
+                            showTimeMenu = false
+                            onTimeRange(range)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ComicGrid(
+    layout: CatalogLayout,
+    modifier: Modifier,
+    state: LazyGridState = rememberLazyGridState(),
+    content: LazyGridScope.() -> Unit,
+) {
     val bottomSpace = if (LocalUiStyle.current.isLiquid) 104.dp else 22.dp
     CenteredContent(modifier) {
         LazyVerticalGrid(
+            state = state,
             columns = when (layout) {
                 CatalogLayout.Compact -> GridCells.Adaptive(100.dp)
                 CatalogLayout.Large -> GridCells.Adaptive(145.dp)
@@ -179,12 +375,17 @@ internal fun LazyGridScope.comicEntries(
     onManage: ((ComicSummary) -> Unit)? = null,
     manageEnabled: Boolean = true,
     favoriteActions: ((ComicSummary) -> FavoriteCardActions)? = null,
+    highlightedTags: Set<String> = emptySet(),
+    keyPrefix: String = "",
 ) {
-    items(comics, key = ComicSummary::id, contentType = { layout }) { comic ->
+    items(comics, key = { "$keyPrefix${it.id}" }, contentType = { layout }) { comic ->
         val manage = onManage?.let { callback -> { callback(comic) } }
         val favorite = favoriteActions?.invoke(comic)
-        if (layout == CatalogLayout.List) ComicCard(comic, manage, manageEnabled, favorite) { onOpen(comic.id) }
-        else GridComic(comic, layout, manage, manageEnabled, favorite) { onOpen(comic.id) }
+        if (layout == CatalogLayout.List) {
+            ComicCard(comic, manage, manageEnabled, favorite, highlightedTags) { onOpen(comic.id) }
+        } else {
+            GridComic(comic, layout, manage, manageEnabled, favorite, highlightedTags) { onOpen(comic.id) }
+        }
     }
 }
 
@@ -195,6 +396,7 @@ private fun GridComic(
     onManage: (() -> Unit)?,
     manageEnabled: Boolean,
     favorite: FavoriteCardActions?,
+    highlightedTags: Set<String>,
     onClick: () -> Unit,
 ) {
     GlassSurface(
@@ -226,6 +428,9 @@ private fun GridComic(
                     )
                     Text("JM${comic.id}", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary)
+                    if (comic.tags.isNotEmpty()) {
+                        ComicTagStrip(comic.tags, highlightedTags, maxVisible = if (layout == CatalogLayout.Compact) 2 else 4)
+                    }
                     favorite?.bookmark?.let { FavoriteReadingLabel(it) }
                     favorite?.update?.let { FavoriteUpdateLabel(it) }
                 }

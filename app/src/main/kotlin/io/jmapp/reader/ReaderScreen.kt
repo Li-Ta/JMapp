@@ -38,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -95,6 +96,10 @@ internal fun ReaderScreen(
     state: LoadState<List<MangaPage>>,
     width: ReaderWidth,
     mode: ReaderMode,
+    warmFilter: Float,
+    dimFilter: Float,
+    autoScrollSpeed: AutoScrollSpeed,
+    onCycleAutoScrollSpeed: () -> Unit,
     canPrefetchChapter: Boolean,
     saveMessage: String?,
     onRetry: () -> Unit,
@@ -108,42 +113,53 @@ internal fun ReaderScreen(
     screenMoves: Flow<Int>,
     modifier: Modifier = Modifier,
 ) {
-    when (state) {
-        LoadState.Loading -> CenteredContent(modifier) { LoadingPanel("正在打开章节") }
-        is LoadState.Failed -> CenteredContent(modifier) {
-            StatusPanel("JM${destination.comic.summary.id} · ${destination.chapter.title}\n${state.message}", "重试", onRetry)
-        }
-        is LoadState.Ready -> BoxWithConstraints(
-            modifier = modifier.fillMaxSize().background(ReaderBackground),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            val pageWidth = minOf(maxWidth * width.fraction, width.maxDp.dp)
-            val widthPixels = with(LocalDensity.current) { pageWidth.roundToPx() }.coerceAtLeast(1)
-            var latestPosition by remember { mutableStateOf(destination.start) }
-            val start = remember(width, mode) { latestPosition }
-            key(width, mode) {
-                ChapterPages(
-                    destination = destination,
-                    pages = state.data,
-                    mode = mode,
-                    widthPixels = widthPixels,
-                    start = start,
-                    downloadState = downloadState,
-                    saveMessage = saveMessage,
-                    onPosition = { reading ->
-                        latestPosition = reading.position
-                        onPosition(reading)
-                    },
-                    onChapter = onChapter,
-                    canPrefetchChapter = canPrefetchChapter,
-                    onPrefetchNext = onPrefetchNext,
-                    onDownloadNext = onDownloadNext,
-                    immersive = immersive,
-                    onToggleImmersive = onToggleImmersive,
-                    screenMoves = screenMoves,
-                    modifier = Modifier.width(pageWidth).fillMaxHeight(),
-                )
+    Box(modifier.fillMaxSize()) {
+        when (state) {
+            LoadState.Loading -> CenteredContent(Modifier.fillMaxSize()) { LoadingPanel("正在打开章节") }
+            is LoadState.Failed -> CenteredContent(Modifier.fillMaxSize()) {
+                StatusPanel("JM${destination.comic.summary.id} · ${destination.chapter.title}\n${state.message}", "重试", onRetry)
             }
+            is LoadState.Ready -> BoxWithConstraints(
+                modifier = Modifier.fillMaxSize().background(ReaderBackground),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                val pageWidth = minOf(maxWidth * width.fraction, width.maxDp.dp)
+                val widthPixels = with(LocalDensity.current) { pageWidth.roundToPx() }.coerceAtLeast(1)
+                var latestPosition by remember { mutableStateOf(destination.start) }
+                val start = remember(width, mode) { latestPosition }
+                key(width, mode) {
+                    ChapterPages(
+                        destination = destination,
+                        pages = state.data,
+                        mode = mode,
+                        autoScrollSpeed = autoScrollSpeed,
+                        onCycleAutoScrollSpeed = onCycleAutoScrollSpeed,
+                        widthPixels = widthPixels,
+                        start = start,
+                        downloadState = downloadState,
+                        saveMessage = saveMessage,
+                        onPosition = { reading ->
+                            latestPosition = reading.position
+                            onPosition(reading)
+                        },
+                        onChapter = onChapter,
+                        canPrefetchChapter = canPrefetchChapter,
+                        onPrefetchNext = onPrefetchNext,
+                        onDownloadNext = onDownloadNext,
+                        immersive = immersive,
+                        onToggleImmersive = onToggleImmersive,
+                        screenMoves = screenMoves,
+                        modifier = Modifier.width(pageWidth).fillMaxHeight(),
+                    )
+                }
+            }
+        }
+        // 夜间暗化与暖色护眼遮罩：纯视觉叠层，不拦截任何阅读手势
+        if (warmFilter > 0.005f) {
+            Box(Modifier.fillMaxSize().background(Color(0xFFFFB74D).copy(alpha = warmFilter.coerceIn(0f, 0.45f))))
+        }
+        if (dimFilter > 0.005f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimFilter.coerceIn(0f, 0.6f))))
         }
     }
 }
@@ -153,6 +169,8 @@ private fun ChapterPages(
     destination: Screen.Reader,
     pages: List<MangaPage>,
     mode: ReaderMode,
+    autoScrollSpeed: AutoScrollSpeed,
+    onCycleAutoScrollSpeed: () -> Unit,
     widthPixels: Int,
     start: ReadingPosition,
     downloadState: DownloadsState?,
@@ -180,7 +198,7 @@ private fun ChapterPages(
     // https://developer.android.com/develop/ui/compose/lists#reacting-to-scroll-position
     val scroll = if (mode == ReaderMode.Vertical) rememberLazyListState(startIndex, initialOffset) else null
     // https://developer.android.com/develop/ui/compose/layouts/pager
-    val pager = if (mode == ReaderMode.Horizontal) rememberPagerState(startIndex) { pages.size } else null
+    val pager = if (mode.isHorizontal) rememberPagerState(startIndex) { pages.size } else null
     fun activePage(): Int = (scroll?.firstVisibleItemIndex ?: pager?.currentPage ?: startIndex).coerceIn(pages.indices)
     fun isMoving(): Boolean = scroll?.isScrollInProgress ?: (pager?.isScrollInProgress == true)
     val currentPage by remember(scroll, pager, pages.size) {
@@ -191,10 +209,13 @@ private fun ChapterPages(
     val allowNext by rememberUpdatedState(canPrefetchChapter)
     val prefetchNext by rememberUpdatedState(onPrefetchNext)
     val pageWidth by rememberUpdatedState(widthPixels)
+    val density = LocalDensity.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var lastImageHeight by remember(pages) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var showPageJump by rememberSaveable { mutableStateOf(false) }
+    var autoScrolling by remember(mode, pages) { mutableStateOf(false) }
+    var scrubbingPage by remember(pages) { mutableStateOf<Int?>(null) }
     var weakNetwork by remember(pages) { mutableStateOf(false) }
     val loaded = remember(pages, widthPixels) { mutableStateMapOf<Int, Boolean>() }
     fun chapterReading(): ChapterReading? {
@@ -208,8 +229,22 @@ private fun ChapterPages(
         chapterReading()?.let(saveLatest)
     }
 
+    LaunchedEffect(scroll, autoScrolling, autoScrollSpeed) {
+        if (scroll == null || !autoScrolling) return@LaunchedEffect
+        val pxPerStep = with(density) { (autoScrollSpeed.dpPerSecond / 60f).dp.toPx() }
+        while (autoScrolling) {
+            if (!scroll.canScrollForward) {
+                autoScrolling = false
+                break
+            }
+            scroll.dispatchRawDelta(pxPerStep)
+            delay(16L)
+        }
+    }
+
     LaunchedEffect(scroll, pager, screenMoves) {
         screenMoves.collectLatest { direction ->
+            autoScrolling = false
             if (scroll != null) {
                 scroll.animateScrollBy((scroll.layoutInfo.viewportEndOffset - scroll.layoutInfo.viewportStartOffset) * direction.toFloat())
             } else if (pager != null) {
@@ -221,6 +256,7 @@ private fun ChapterPages(
     if (showPageJump) {
         PageJumpDialog(pages.size, onClose = { showPageJump = false }) { page ->
             showPageJump = false
+            autoScrolling = false
             // https://developer.android.com/develop/ui/compose/lists#controlling-scroll-position
             scope.launch {
                 if (scroll != null) scroll.scrollToItem(page - 1)
@@ -270,6 +306,7 @@ private fun ChapterPages(
         }.filterNotNull().collect { saveLatest(it) }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        autoScrolling = false
         saveCurrent()
     }
     DisposableEffect(scroll, pager, pages.size) {
@@ -297,31 +334,58 @@ private fun ChapterPages(
 
     Column(modifier) {
         if (!immersive) Row(
-                Modifier.fillMaxWidth().padding(horizontal = 7.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 7.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton(onClick = { showPageJump = true }) {
-                Text("第 $currentPage / ${pages.size} 页", color = ReaderInk)
+                val shown = scrubbingPage ?: currentPage
+                val modeBadge = if (mode == ReaderMode.HorizontalRtl) " · 日漫右向左" else ""
+                Text("第 $shown / ${pages.size} 页$modeBadge", color = ReaderInk)
             }
-            (saveMessage ?: "弱网模式".takeIf { weakNetwork })?.let {
-                Text(it, color = Color(0xFFFFC8A2), style = MaterialTheme.typography.labelSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (scroll != null) {
+                    TextButton(onClick = { autoScrolling = !autoScrolling }) {
+                        Text(if (autoScrolling) "暂停滚屏" else "自动滚屏", color = Color(0xFF9BDCBA))
+                    }
+                    if (autoScrolling) {
+                        TextButton(onClick = onCycleAutoScrollSpeed) {
+                            Text(autoScrollSpeed.title, color = ReaderInk)
+                        }
+                    }
+                }
+                (saveMessage ?: "弱网模式".takeIf { weakNetwork })?.let {
+                    Text(it, color = Color(0xFFFFC8A2), style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
         if (!immersive) LinearProgressIndicator(
-            progress = { currentPage.toFloat() / pages.size },
+            progress = { (scrubbingPage ?: currentPage).toFloat() / pages.size.coerceAtLeast(1) },
             modifier = Modifier.fillMaxWidth(),
             color = Color(0xFF9BDCBA),
             trackColor = Color(0xFF284036),
         )
-        val pageModifier = Modifier.fillMaxWidth().weight(1f).pointerInput(Unit) {
+        val pageModifier = Modifier.fillMaxWidth().weight(1f).pointerInput(mode, pager, pages.size) {
             awaitEachGesture {
-                val down = awaitFirstDown()
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (autoScrolling) autoScrolling = false
                 val up = waitForUpOrCancellation()
-                if (up != null && down.position.x in (size.width * 0.22f)..(size.width * 0.78f) &&
-                    down.position.y in (size.height * 0.22f)..(size.height * 0.78f)
-                ) {
-                    toggleImmersive()
+                if (up != null) {
+                    val xRatio = down.position.x / size.width.coerceAtLeast(1)
+                    val yRatio = down.position.y / size.height.coerceAtLeast(1)
+                    if (xRatio in 0.22f..0.78f && yRatio in 0.22f..0.78f) {
+                        toggleImmersive()
+                    } else if (pager != null && yRatio in 0.12f..0.88f) {
+                        val delta = when {
+                            xRatio < 0.22f -> if (mode == ReaderMode.HorizontalRtl) 1 else -1
+                            xRatio > 0.78f -> if (mode == ReaderMode.HorizontalRtl) -1 else 1
+                            else -> 0
+                        }
+                        if (delta != 0) {
+                            val target = (pager.currentPage + delta).coerceIn(pages.indices)
+                            scope.launch { pager.animateScrollToPage(target) }
+                        }
+                    }
                 }
             }
         }
@@ -345,13 +409,70 @@ private fun ChapterPages(
                 }
             }
         } else if (pager != null) {
-            HorizontalPager(state = pager, modifier = pageModifier, key = { it }) { index ->
+            HorizontalPager(
+                state = pager,
+                reverseLayout = mode == ReaderMode.HorizontalRtl,
+                modifier = pageModifier,
+                key = { it },
+            ) { index ->
                 val visible by remember(pager, index) {
                     derivedStateOf { pager.layoutInfo.visiblePagesInfo.any { it.index == index } }
                 }
                 pageContent(index, visible)
             }
             if (!immersive || currentPage == pages.size) navigation()
+        }
+        if (!immersive && pages.size > 1) {
+            ReaderQuickSeekBar(
+                currentPage = scrubbingPage ?: currentPage,
+                totalPages = pages.size,
+                onScrub = { scrubbingPage = it },
+                onCommit = { target ->
+                    scrubbingPage = null
+                    autoScrolling = false
+                    scope.launch {
+                        if (scroll != null) scroll.scrollToItem((target - 1).coerceIn(pages.indices))
+                        else pager?.scrollToPage((target - 1).coerceIn(pages.indices))
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReaderQuickSeekBar(
+    currentPage: Int,
+    totalPages: Int,
+    onScrub: (Int) -> Unit,
+    onCommit: (Int) -> Unit,
+) {
+    val isLiquid = LocalUiStyle.current.isLiquid
+    val barModifier = if (isLiquid) {
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .liquidGlass(LiquidMaterial.Clear, 18.dp, MaterialTheme.colorScheme, dark = true)
+    } else Modifier.fillMaxWidth()
+    Surface(
+        color = if (isLiquid) Color.Transparent else ReaderBackground,
+        contentColor = ReaderInk,
+        modifier = barModifier,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("$currentPage", style = MaterialTheme.typography.labelMedium, color = ReaderInk)
+            Slider(
+                value = currentPage.coerceIn(1, totalPages).toFloat(),
+                onValueChange = { onScrub(it.roundToInt().coerceIn(1, totalPages)) },
+                onValueChangeFinished = { onCommit(currentPage) },
+                valueRange = 1f..totalPages.toFloat(),
+                modifier = Modifier.weight(1f),
+            )
+            Text("$totalPages", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9FB0A5))
         }
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
@@ -29,12 +30,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
+import java.security.MessageDigest
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -50,8 +54,38 @@ internal enum class ReaderWidth(val title: String, val fraction: Float, val maxD
     Full("全宽", 1f, 720),
 }
 
+internal enum class ThemeMode(val title: String) {
+    System("跟随"),
+    Light("浅色"),
+    Dark("深色");
+
+    fun isDark(systemDark: Boolean): Boolean = when (this) {
+        System -> systemDark
+        Light -> false
+        Dark -> true
+    }
+
+    companion object {
+        fun fromName(name: String?): ThemeMode = entries.firstOrNull { it.name == name } ?: System
+    }
+}
+
 internal enum class ReaderMode(val title: String) {
-    Vertical("竖向滚动"), Horizontal("横向单页"),
+    Vertical("竖向滚动"),
+    Horizontal("横向左向右"),
+    HorizontalRtl("日漫右向左");
+
+    val isHorizontal: Boolean get() = this == Horizontal || this == HorizontalRtl
+}
+
+internal enum class AutoScrollSpeed(val title: String, val dpPerSecond: Float) {
+    Slow("慢速", 44f),
+    Medium("中速", 84f),
+    Fast("快速", 136f);
+
+    companion object {
+        fun fromName(name: String?): AutoScrollSpeed = entries.firstOrNull { it.name == name } ?: Medium
+    }
 }
 
 internal data class ReaderPreferences(
@@ -66,7 +100,23 @@ internal data class Appearance(
     val keepReaderAwake: Boolean = false,
     val uiStyle: UiStyle = UiStyle.Default,
     val lastLiquidStyle: UiStyle = UiStyle.Default,
+    val themeMode: ThemeMode = ThemeMode.System,
+    val readerBrightness: Float? = null,
+    val readerWarmFilter: Float = 0f,
+    val readerDimFilter: Float = 0f,
+    val autoScrollSpeed: AutoScrollSpeed = AutoScrollSpeed.Medium,
+    val privacyScreenSecure: Boolean = false,
+    val privacyLockEnabled: Boolean = false,
+    val privacyPinHash: String? = null,
 )
+
+internal fun hashPrivacyPin(pin: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest("jmapp-pin:$pin".toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
+internal fun verifyPrivacyPin(pin: String, savedHash: String?): Boolean =
+    !savedHash.isNullOrBlank() && hashPrivacyPin(pin) == savedHash
 
 internal data class ReadingAppearanceSnapshot(val defaults: Appearance, val books: Map<String, ReaderPreferences>)
 
@@ -77,6 +127,14 @@ private val volumeKeyScrollKey = booleanPreferencesKey("reader_volume_key_scroll
 private val keepReaderAwakeKey = booleanPreferencesKey("reader_keep_awake")
 private val uiStyleKey = stringPreferencesKey("ui_style")
 private val lastLiquidStyleKey = stringPreferencesKey("last_liquid_style")
+private val themeModeKey = stringPreferencesKey("theme_mode")
+private val readerBrightnessKey = floatPreferencesKey("reader_brightness")
+private val readerWarmFilterKey = floatPreferencesKey("reader_warm_filter")
+private val readerDimFilterKey = floatPreferencesKey("reader_dim_filter")
+private val autoScrollSpeedKey = stringPreferencesKey("reader_auto_scroll_speed")
+private val privacyScreenSecureKey = booleanPreferencesKey("privacy_screen_secure")
+private val privacyLockEnabledKey = booleanPreferencesKey("privacy_lock_enabled")
+private val privacyPinHashKey = stringPreferencesKey("privacy_pin_hash")
 private const val READER_WIDTH_PREFIX = "reader_width_"
 private const val READER_MODE_PREFIX = "reader_mode_"
 
@@ -161,6 +219,43 @@ internal class AppearanceStore(context: Context) {
         preferences.edit { it[keepReaderAwakeKey] = enabled }
     }
 
+    suspend fun selectThemeMode(mode: ThemeMode) {
+        preferences.edit { it[themeModeKey] = mode.name }
+    }
+
+    suspend fun setReaderBrightness(brightness: Float?) {
+        preferences.edit {
+            if (brightness == null) it.remove(readerBrightnessKey)
+            else it[readerBrightnessKey] = brightness.coerceIn(0.05f, 1f)
+        }
+    }
+
+    suspend fun setReaderWarmFilter(level: Float) {
+        preferences.edit { it[readerWarmFilterKey] = level.coerceIn(0f, 0.45f) }
+    }
+
+    suspend fun setReaderDimFilter(level: Float) {
+        preferences.edit { it[readerDimFilterKey] = level.coerceIn(0f, 0.6f) }
+    }
+
+    suspend fun setAutoScrollSpeed(speed: AutoScrollSpeed) {
+        preferences.edit { it[autoScrollSpeedKey] = speed.name }
+    }
+
+    suspend fun setPrivacyScreenSecure(enabled: Boolean) {
+        preferences.edit { it[privacyScreenSecureKey] = enabled }
+    }
+
+    suspend fun setPrivacyLock(enabled: Boolean, pin: String? = null) {
+        preferences.edit {
+            it[privacyLockEnabledKey] = enabled
+            if (pin != null) {
+                if (pin.isEmpty()) it.remove(privacyPinHashKey)
+                else it[privacyPinHashKey] = hashPrivacyPin(pin)
+            }
+        }
+    }
+
     private fun readAppearance(values: Preferences) = Appearance(
         catalog = CatalogLayout.entries.firstOrNull { it.name == values[catalogLayoutKey] } ?: CatalogLayout.Compact,
         defaultReaderWidth = if (values[narrowReaderKey] == true) ReaderWidth.Narrow else ReaderWidth.Full,
@@ -168,6 +263,14 @@ internal class AppearanceStore(context: Context) {
         keepReaderAwake = values[keepReaderAwakeKey] ?: false,
         uiStyle = UiStyle.fromName(values[uiStyleKey]),
         lastLiquidStyle = UiStyle.liquidFromName(values[lastLiquidStyleKey] ?: values[uiStyleKey]),
+        themeMode = ThemeMode.fromName(values[themeModeKey]),
+        readerBrightness = values[readerBrightnessKey]?.coerceIn(0.05f, 1f),
+        readerWarmFilter = (values[readerWarmFilterKey] ?: 0f).coerceIn(0f, 0.45f),
+        readerDimFilter = (values[readerDimFilterKey] ?: 0f).coerceIn(0f, 0.6f),
+        autoScrollSpeed = AutoScrollSpeed.fromName(values[autoScrollSpeedKey]),
+        privacyScreenSecure = values[privacyScreenSecureKey] ?: false,
+        privacyLockEnabled = values[privacyLockEnabledKey] ?: false,
+        privacyPinHash = values[privacyPinHashKey]?.takeIf(String::isNotBlank),
     )
 
     private fun readReaderPreferences(values: Preferences, comicId: String) = ReaderPreferences(
@@ -187,13 +290,17 @@ internal fun ReaderControlsDialog(
     onMode: (ReaderMode) -> Unit,
     onVolume: (Boolean) -> Unit,
     onKeepAwake: (Boolean) -> Unit,
+    onBrightness: (Float?) -> Unit,
+    onWarmFilter: (Float) -> Unit,
+    onDimFilter: (Float) -> Unit,
+    onAutoScrollSpeed: (AutoScrollSpeed) -> Unit,
     onClose: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("阅读设置") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("当前漫画的阅读模式", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (mode in ReaderMode.entries) {
@@ -213,6 +320,54 @@ internal fun ReaderControlsDialog(
                             onClick = { onWidth(width) },
                             label = { Text(width.title) },
                         )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "独立亮度 · " + (appearance.readerBrightness?.let { "${(it * 100).roundToInt()}%" } ?: "跟随系统"),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    if (appearance.readerBrightness != null) {
+                        TextButton(onClick = { onBrightness(null) }) { Text("跟随系统") }
+                    }
+                }
+                Slider(
+                    value = appearance.readerBrightness ?: 0.5f,
+                    onValueChange = { onBrightness(it) },
+                    valueRange = 0.05f..1f,
+                )
+                Text(
+                    "夜间暗化遮罩 · ${(appearance.readerDimFilter / 0.6f * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Slider(
+                    value = appearance.readerDimFilter,
+                    onValueChange = onDimFilter,
+                    valueRange = 0f..0.6f,
+                )
+                Text(
+                    "暖色护眼滤镜 · ${(appearance.readerWarmFilter / 0.45f * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Slider(
+                    value = appearance.readerWarmFilter,
+                    onValueChange = onWarmFilter,
+                    valueRange = 0f..0.45f,
+                )
+                if (preferences.mode == ReaderMode.Vertical) {
+                    Text("自动滚屏速度", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (speed in AutoScrollSpeed.entries) {
+                            FilterChip(
+                                selected = appearance.autoScrollSpeed == speed,
+                                onClick = { onAutoScrollSpeed(speed) },
+                                label = { Text(speed.title) },
+                            )
+                        }
                     }
                 }
                 ReaderSwitch("音量键翻屏", appearance.volumeKeyScroll, onVolume)

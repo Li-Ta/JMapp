@@ -64,8 +64,32 @@ internal data class SearchState(
     val draft: String = "",
     val submitted: String? = null,
     val mode: SearchMode = SearchMode.Keyword,
+    val selectedTags: List<String> = emptyList(),
+    val excludedTags: List<String> = emptyList(),
+    val submittedTags: List<String> = emptyList(),
+    val submittedExcludedTags: List<String> = emptyList(),
+    val tagMatchMode: TagMatchMode = TagMatchMode.AllRequired,
+    val sortOrder: ComicSortOrder = ComicSortOrder.Latest,
+    val timeRange: ComicTimeRange = ComicTimeRange.All,
+    val recallPlan: TagRecallPlan? = null,
     val entries: List<ComicSummary> = emptyList(),
     val nextPage: Int? = null,
+    val scannedPages: Int = 0,
+    val scanProgress: TagScanProgress? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+internal data class SerializationState(
+    val entries: List<ComicSummary> = emptyList(),
+    val nextPage: Int? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+internal data class DomainDiagnosticsState(
+    val nodes: List<DomainNode> = emptyList(),
+    val preferredHost: String? = null,
     val loading: Boolean = false,
     val error: String? = null,
 )
@@ -86,6 +110,8 @@ internal data class RecommendationsState(
 
 internal data class CategoryState(
     val selected: ComicCategory? = null,
+    val sortOrder: ComicSortOrder = ComicSortOrder.Latest,
+    val timeRange: ComicTimeRange = ComicTimeRange.All,
     val entries: List<ComicSummary> = emptyList(),
     val nextPage: Int? = null,
     val loading: Boolean = false,
@@ -128,22 +154,37 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     private val _comicReading = MutableStateFlow(ComicReading())
     val comicReading = _comicReading.asStateFlow()
     val recentSearches = library.recentSearches.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val blockedTags = library.blockedTags.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val tagPresets = library.tagPresets.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val preferredDomain = library.preferredDomain.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val _readerCache = MutableStateFlow(ReaderCacheInfo())
     val readerCache = _readerCache.asStateFlow()
 
     private val _tab = MutableStateFlow(MainTab.Home)
     val tab = _tab.asStateFlow()
+    private val _homeFeed = MutableStateFlow(HomeFeed.Recommend)
+    val homeFeed = _homeFeed.asStateFlow()
     private val _screen = MutableStateFlow<Screen>(Screen.Browse.Main)
     val screen = _screen.asStateFlow()
 
     private val _recommendations = MutableStateFlow(RecommendationsState())
     val recommendations = _recommendations.asStateFlow()
+    private val _weeklyPicks = MutableStateFlow<LoadState<WeeklyPicksData>?>(null)
+    val weeklyPicks = _weeklyPicks.asStateFlow()
+    private val _serialization = MutableStateFlow(SerializationState())
+    val serialization = _serialization.asStateFlow()
+    private val _promotes = MutableStateFlow<LoadState<List<PromoteSection>>?>(null)
+    val promotes = _promotes.asStateFlow()
+    private val _domains = MutableStateFlow(DomainDiagnosticsState())
+    val domains = _domains.asStateFlow()
     private val _categories = MutableStateFlow<LoadState<List<ComicCategory>>?>(null)
     val categories = _categories.asStateFlow()
     private val _category = MutableStateFlow(CategoryState())
     val category = _category.asStateFlow()
     private val _search = MutableStateFlow(SearchState())
     val search = _search.asStateFlow()
+    private val _tagCatalog = MutableStateFlow<LoadState<List<TagGroup>>?>(null)
+    val tagCatalog = _tagCatalog.asStateFlow()
     private val _detail = MutableStateFlow<LoadState<ComicDetail>>(LoadState.Loading)
     val detail = _detail.asStateFlow()
     private val _pages = MutableStateFlow<LoadState<List<MangaPage>>>(LoadState.Loading)
@@ -152,7 +193,12 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     val saveMessage = _saveMessage.asStateFlow()
 
     private var homeJob: Job? = null
+    private var weeklyJob: Job? = null
+    private var serializationJob: Job? = null
+    private var promoteJob: Job? = null
+    private var domainJob: Job? = null
     private var categoryJob: Job? = null
+    private var tagCatalogJob: Job? = null
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var chapterJob: Job? = null
@@ -160,6 +206,12 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     private val readingOperations = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     init {
+        viewModelScope.launch {
+            library.preferredDomain.distinctUntilChanged().collect { host ->
+                _domains.update { it.copy(preferredHost = host) }
+                runCatching { source.selectDomain(host) }
+            }
+        }
         refreshHome()
         viewModelScope.launch {
             library.cacheLimit.distinctUntilChanged().collect { limit ->
@@ -181,7 +233,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun showSearch() {
-        editSearch("")
+        searchJob?.cancel()
+        _search.value = SearchState()
         _screen.value = Screen.Browse.Search()
     }
     fun showHistory() { _screen.value = Screen.Browse.History }
@@ -326,6 +379,13 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     fun selectCatalogLayout(layout: CatalogLayout) = updateAppearance { appearanceStore.selectCatalog(layout) }
     fun selectUiStyle(style: UiStyle) = updateAppearance { appearanceStore.selectUiStyle(style) }
     fun setLiquidUiEnabled(enabled: Boolean) = updateAppearance { appearanceStore.setLiquidMode(enabled) }
+    fun selectThemeMode(mode: ThemeMode) = updateAppearance { appearanceStore.selectThemeMode(mode) }
+    fun setReaderBrightness(brightness: Float?) = updateAppearance { appearanceStore.setReaderBrightness(brightness) }
+    fun setReaderWarmFilter(level: Float) = updateAppearance { appearanceStore.setReaderWarmFilter(level) }
+    fun setReaderDimFilter(level: Float) = updateAppearance { appearanceStore.setReaderDimFilter(level) }
+    fun setAutoScrollSpeed(speed: AutoScrollSpeed) = updateAppearance { appearanceStore.setAutoScrollSpeed(speed) }
+    fun setPrivacyScreenSecure(enabled: Boolean) = updateAppearance { appearanceStore.setPrivacyScreenSecure(enabled) }
+    fun setPrivacyLock(enabled: Boolean, pin: String? = null) = updateAppearance { appearanceStore.setPrivacyLock(enabled, pin) }
     fun readerPreferences(comicId: String) = appearanceStore.readerPreferences(comicId)
     fun setReaderWidth(comicId: String, width: ReaderWidth?) =
         updateAppearance { appearanceStore.setReaderWidth(comicId, width) }
@@ -421,10 +481,111 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
+    fun selectHomeFeed(feed: HomeFeed) {
+        _homeFeed.value = feed
+        when (feed) {
+            HomeFeed.Recommend -> if (_recommendations.value.comics.isEmpty() && !_recommendations.value.refreshing) refreshHome()
+            HomeFeed.Weekly -> if (_weeklyPicks.value == null) loadWeeklyPicks(null)
+            HomeFeed.Serialization -> if (_serialization.value.entries.isEmpty() && !_serialization.value.loading) loadSerialization(reset = true)
+            HomeFeed.Promote -> if (_promotes.value == null) loadPromotes()
+        }
+    }
+
+    fun loadWeeklyPicks(issueId: String?) {
+        weeklyJob?.cancel()
+        _weeklyPicks.value = LoadState.Loading
+        weeklyJob = viewModelScope.launch {
+            request(
+                load = { source.weeklyPicks(issueId) },
+                success = { _weeklyPicks.value = LoadState.Ready(it) },
+                failure = { _weeklyPicks.value = LoadState.Failed(it) },
+            )
+        }
+    }
+
+    fun loadSerialization(reset: Boolean = false) {
+        val current = _serialization.value
+        if (!reset && current.loading) return
+        val page = if (reset) 1 else (current.nextPage ?: if (current.error != null) 1 else return)
+        serializationJob?.cancel()
+        _serialization.value = if (reset) SerializationState(loading = true) else current.copy(loading = true, error = null)
+        serializationJob = viewModelScope.launch {
+            request(
+                load = { source.serializationComics(page) },
+                success = { result ->
+                    _serialization.update { state ->
+                        state.copy(
+                            entries = (state.entries + result.entries).distinctBy(ComicSummary::id),
+                            nextPage = result.nextPage ?: (page + 1).takeIf { result.hasNext },
+                            loading = false,
+                        )
+                    }
+                },
+                failure = { message -> _serialization.update { it.copy(loading = false, error = message) } },
+            )
+        }
+    }
+
+    fun loadPromotes() {
+        promoteJob?.cancel()
+        _promotes.value = LoadState.Loading
+        promoteJob = viewModelScope.launch {
+            request(
+                load = source::promoteSections,
+                success = { _promotes.value = LoadState.Ready(it) },
+                failure = { _promotes.value = LoadState.Failed(it) },
+            )
+        }
+    }
+
+    fun inspectDomains(reprobe: Boolean = false) {
+        domainJob?.cancel()
+        _domains.update { it.copy(loading = true, error = null) }
+        domainJob = viewModelScope.launch {
+            request(
+                load = { source.inspectDomains(reprobe = reprobe) },
+                success = { nodes -> _domains.update { it.copy(nodes = nodes, loading = false, error = null) } },
+                failure = { message -> _domains.update { it.copy(loading = false, error = message) } },
+            )
+        }
+    }
+
+    fun selectDomain(host: String?) {
+        viewModelScope.launch {
+            try {
+                library.setPreferredDomain(host)
+                source.selectDomain(host)
+                _messages.emit(if (host == null) "已切换为自动优选线路" else "已切换线路至 $host")
+                inspectDomains(reprobe = false)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                _messages.emit("线路切换失败，请重试")
+            }
+        }
+    }
+
     fun selectCategory(category: ComicCategory) {
-        if (_category.value.selected == category && _category.value.error == null) return
-        _category.value = CategoryState(selected = category)
-        loadCategoryPage(category, 1)
+        val current = _category.value
+        if (current.selected == category && current.error == null) return
+        _category.value = CategoryState(selected = category, sortOrder = current.sortOrder, timeRange = current.timeRange)
+        loadCategoryPage(category, 1, current.sortOrder, current.timeRange)
+    }
+
+    fun setCategorySortOrder(order: ComicSortOrder) {
+        val current = _category.value
+        if (current.sortOrder == order) return
+        val category = current.selected
+        _category.value = CategoryState(selected = category, sortOrder = order, timeRange = current.timeRange)
+        if (category != null) loadCategoryPage(category, 1, order, current.timeRange)
+    }
+
+    fun setCategoryTimeRange(range: ComicTimeRange) {
+        val current = _category.value
+        if (current.timeRange == range) return
+        val category = current.selected
+        _category.value = CategoryState(selected = category, sortOrder = current.sortOrder, timeRange = range)
+        if (category != null) loadCategoryPage(category, 1, current.sortOrder, range)
     }
 
     fun loadMoreCategory() {
@@ -432,15 +593,15 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         val category = current.selected ?: return
         if (current.loading) return
         val page = current.nextPage ?: if (current.error != null) 1 else return
-        loadCategoryPage(category, page)
+        loadCategoryPage(category, page, current.sortOrder, current.timeRange)
     }
 
-    private fun loadCategoryPage(category: ComicCategory, page: Int) {
+    private fun loadCategoryPage(category: ComicCategory, page: Int, sortOrder: ComicSortOrder, timeRange: ComicTimeRange) {
         categoryJob?.cancel()
         _category.update { it.copy(loading = true, error = null) }
         categoryJob = viewModelScope.launch {
             request(
-                load = { source.categoryComics(category, page) },
+                load = { source.categoryComics(category, page, sortOrder, timeRange) },
                 success = { result ->
                     _category.update {
                         it.copy(
@@ -455,46 +616,366 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
+    fun loadTagCatalog(force: Boolean = false) {
+        if (!force && (_tagCatalog.value == LoadState.Loading || _tagCatalog.value is LoadState.Ready)) return
+        tagCatalogJob?.cancel()
+        _tagCatalog.value = LoadState.Loading
+        tagCatalogJob = viewModelScope.launch {
+            request(
+                load = source::tagCatalog,
+                success = { groups -> _tagCatalog.value = LoadState.Ready(groups) },
+                failure = { message -> _tagCatalog.value = LoadState.Failed(message) },
+            )
+        }
+    }
+
+    fun selectSearchMode(mode: SearchMode) {
+        val current = _search.value
+        if (current.mode == mode) {
+            if (mode == SearchMode.Tag && _tagCatalog.value == null) loadTagCatalog()
+            return
+        }
+        searchJob?.cancel()
+        if (mode == SearchMode.Tag && _tagCatalog.value == null) loadTagCatalog()
+        _search.value = SearchState(
+            mode = mode,
+            selectedTags = if (mode == SearchMode.Tag) current.selectedTags else emptyList(),
+            excludedTags = if (mode == SearchMode.Tag) current.excludedTags else emptyList(),
+            tagMatchMode = current.tagMatchMode,
+            sortOrder = current.sortOrder,
+            timeRange = current.timeRange,
+        )
+    }
+
     fun editSearch(text: String) {
-        if (text.isBlank()) {
+        val current = _search.value
+        if (current.mode != SearchMode.Tag && text.isBlank()) {
             searchJob?.cancel()
-            _search.value = SearchState(draft = text)
+            _search.value = SearchState(
+                draft = text,
+                mode = current.mode,
+                tagMatchMode = current.tagMatchMode,
+                sortOrder = current.sortOrder,
+                timeRange = current.timeRange,
+            )
         } else {
             _search.update { it.copy(draft = text) }
         }
     }
 
+    fun toggleSearchTag(tag: String) {
+        val cleaned = normalizeTagToken(tag)
+        if (cleaned.isEmpty()) return
+        val key = canonicalTagKey(cleaned)
+        _search.update { current ->
+            val exists = current.selectedTags.any { canonicalTagKey(it) == key }
+            val updated = if (exists) {
+                current.selectedTags.filterNot { canonicalTagKey(it) == key }
+            } else {
+                mergeTagLists(current.selectedTags, listOf(cleaned))
+            }
+            val cleanedExcluded = if (!exists) current.excludedTags.filterNot { canonicalTagKey(it) == key } else current.excludedTags
+            current.copy(mode = SearchMode.Tag, selectedTags = updated, excludedTags = cleanedExcluded)
+        }
+    }
+
+    fun toggleExcludedTag(tag: String) {
+        val cleaned = normalizeTagToken(tag)
+        if (cleaned.isEmpty()) return
+        val key = canonicalTagKey(cleaned)
+        _search.update { current ->
+            val exists = current.excludedTags.any { canonicalTagKey(it) == key }
+            val updated = if (exists) {
+                current.excludedTags.filterNot { canonicalTagKey(it) == key }
+            } else {
+                mergeTagLists(current.excludedTags, listOf(cleaned))
+            }
+            val cleanedSelected = if (!exists) current.selectedTags.filterNot { canonicalTagKey(it) == key } else current.selectedTags
+            current.copy(mode = SearchMode.Tag, selectedTags = cleanedSelected, excludedTags = updated)
+        }
+    }
+
+    fun addSearchTagsFromDraft(asExcluded: Boolean = false) {
+        val current = _search.value
+        val parsed = parseTagTokens(current.draft)
+        if (parsed.isEmpty()) return
+        val parsedKeys = parsed.map(::canonicalTagKey).toSet()
+        _search.update { state ->
+            if (asExcluded) {
+                state.copy(
+                    mode = SearchMode.Tag,
+                    draft = "",
+                    selectedTags = state.selectedTags.filterNot { canonicalTagKey(it) in parsedKeys },
+                    excludedTags = mergeTagLists(state.excludedTags, parsed),
+                )
+            } else {
+                state.copy(
+                    mode = SearchMode.Tag,
+                    draft = "",
+                    selectedTags = mergeTagLists(state.selectedTags, parsed),
+                    excludedTags = state.excludedTags.filterNot { canonicalTagKey(it) in parsedKeys },
+                )
+            }
+        }
+    }
+
+    fun removeSearchTag(tag: String) {
+        val key = canonicalTagKey(tag)
+        val remaining = _search.value.selectedTags.filterNot { canonicalTagKey(it) == key }
+        if (remaining.isEmpty()) {
+            searchJob?.cancel()
+            _search.update {
+                SearchState(
+                    draft = it.draft,
+                    mode = SearchMode.Tag,
+                    excludedTags = it.excludedTags,
+                    tagMatchMode = it.tagMatchMode,
+                    sortOrder = it.sortOrder,
+                    timeRange = it.timeRange,
+                )
+            }
+        } else {
+            _search.update { it.copy(selectedTags = remaining) }
+        }
+    }
+
+    fun removeExcludedTag(tag: String) {
+        val key = canonicalTagKey(tag)
+        _search.update { it.copy(excludedTags = it.excludedTags.filterNot { item -> canonicalTagKey(item) == key }) }
+    }
+
+    fun clearSelectedTags() {
+        searchJob?.cancel()
+        _search.update {
+            SearchState(
+                mode = SearchMode.Tag,
+                tagMatchMode = it.tagMatchMode,
+                sortOrder = it.sortOrder,
+                timeRange = it.timeRange,
+            )
+        }
+    }
+
+    fun setTagMatchMode(matchMode: TagMatchMode) {
+        val current = _search.value
+        if (current.tagMatchMode == matchMode) return
+        _search.update { it.copy(tagMatchMode = matchMode) }
+        if (current.mode == SearchMode.Tag && current.submittedTags.isNotEmpty()) {
+            startSearch(
+                SearchTerm.forTags(
+                    tags = current.submittedTags,
+                    matchMode = matchMode,
+                    excludedTags = current.submittedExcludedTags,
+                    sortOrder = current.sortOrder,
+                    timeRange = current.timeRange,
+                ),
+            )
+        }
+    }
+
+    fun setSearchSortOrder(order: ComicSortOrder) {
+        val current = _search.value
+        if (current.sortOrder == order) return
+        _search.update { it.copy(sortOrder = order) }
+        current.submittedTerm()?.copy(sortOrder = order)?.let(::startSearch)
+    }
+
+    fun setSearchTimeRange(range: ComicTimeRange) {
+        val current = _search.value
+        if (current.timeRange == range) return
+        _search.update { it.copy(timeRange = range) }
+        current.submittedTerm()?.copy(timeRange = range)?.let(::startSearch)
+    }
+
+    fun saveCurrentTagPreset(customName: String? = null) {
+        val current = _search.value
+        val include = mergeTagLists(current.selectedTags, parseTagTokens(current.draft))
+        if (include.isEmpty()) return
+        val exclude = current.excludedTags
+        val name = customName?.trim().orEmpty().ifBlank {
+            val base = include.joinToString(" + ")
+            if (exclude.isNotEmpty()) "$base -${exclude.joinToString(" -")}" else base
+        }
+        val id = "${current.tagMatchMode.name}:${include.map(::canonicalTagKey).sorted().joinToString("|")}:-${exclude.map(::canonicalTagKey).sorted().joinToString("|")}"
+        viewModelScope.launch {
+            try {
+                library.saveTagPreset(SavedTagPreset(id, name, include, exclude, current.tagMatchMode))
+                _messages.emit("已收藏快捷组合「$name」")
+            } catch (_: IOException) {
+                _messages.emit("暂时无法保存标签预设")
+            }
+        }
+    }
+
+    fun deleteTagPreset(id: String) {
+        viewModelScope.launch {
+            runCatching { library.deleteTagPreset(id) }
+        }
+    }
+
+    fun applyTagPreset(preset: SavedTagPreset) {
+        val current = _search.value
+        startSearch(
+            SearchTerm.forTags(
+                tags = preset.includeTags,
+                matchMode = preset.matchMode,
+                excludedTags = preset.excludeTags,
+                sortOrder = current.sortOrder,
+                timeRange = current.timeRange,
+            ),
+        )
+    }
+
+    fun addBlockedTags(raw: String) {
+        val parsed = parseTagTokens(raw)
+        if (parsed.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                library.addBlockedTags(parsed)
+                _messages.emit("已屏蔽标签：${parsed.joinToString("、")}")
+            } catch (_: IOException) {
+                _messages.emit("暂时无法保存屏蔽标签")
+            }
+        }
+    }
+
+    fun removeBlockedTag(tag: String) {
+        viewModelScope.launch { runCatching { library.removeBlockedTag(tag) } }
+    }
+
+    fun clearBlockedTags() {
+        viewModelScope.launch { runCatching { library.clearBlockedTags() } }
+    }
+
     fun submitSearch() {
-        startSearch(SearchTerm(_search.value.draft))
+        val current = _search.value
+        when (current.mode) {
+            SearchMode.Tag -> {
+                val tags = mergeTagLists(current.selectedTags, parseTagTokens(current.draft))
+                if (tags.isEmpty()) return
+                startSearch(
+                    SearchTerm.forTags(
+                        tags = tags,
+                        matchMode = current.tagMatchMode,
+                        excludedTags = current.excludedTags,
+                        sortOrder = current.sortOrder,
+                        timeRange = current.timeRange,
+                    ),
+                )
+            }
+            SearchMode.Author -> {
+                val author = current.draft.trim()
+                if (author.isEmpty()) return
+                startSearch(SearchTerm.forAuthor(author, current.sortOrder, current.timeRange))
+            }
+            SearchMode.Keyword -> {
+                startSearch(SearchTerm(current.draft, SearchMode.Keyword, sortOrder = current.sortOrder, timeRange = current.timeRange))
+            }
+        }
     }
 
     fun searchTag(tag: String) {
         val detail = _screen.value as? Screen.Detail ?: return
+        val cleaned = normalizeTagToken(tag)
+        if (cleaned.isEmpty()) return
         _screen.value = Screen.Browse.Search(SearchReturn(detail, _search.value))
-        startSearch(SearchTerm(tag, SearchMode.Tag))
+        if (_tagCatalog.value == null) loadTagCatalog()
+        startSearch(
+            SearchTerm.forTags(
+                tags = listOf(cleaned),
+                matchMode = _search.value.tagMatchMode,
+                sortOrder = _search.value.sortOrder,
+                timeRange = _search.value.timeRange,
+            ),
+        )
+    }
+
+    fun searchAuthor(author: String) {
+        val detail = _screen.value as? Screen.Detail ?: return
+        val cleaned = author.trim()
+        if (cleaned.isEmpty()) return
+        _screen.value = Screen.Browse.Search(SearchReturn(detail, _search.value))
+        startSearch(SearchTerm.forAuthor(cleaned, _search.value.sortOrder, _search.value.timeRange))
     }
 
     fun startSearch(term: SearchTerm) {
+        val currentSort = term.sortOrder
+        val currentTime = term.timeRange
+        if (term.mode == SearchMode.Tag) {
+            val tags = term.normalizedTags
+            if (tags.isEmpty()) return
+            val excluded = term.normalizedExcludedTags
+            if (_tagCatalog.value == null) loadTagCatalog()
+            val normalized = SearchTerm.forTags(tags, term.tagMatchMode, excluded, currentSort, currentTime)
+            _search.value = SearchState(
+                draft = "",
+                submitted = normalized.text,
+                mode = SearchMode.Tag,
+                selectedTags = tags,
+                excludedTags = excluded,
+                submittedTags = tags,
+                submittedExcludedTags = excluded,
+                tagMatchMode = normalized.tagMatchMode,
+                sortOrder = currentSort,
+                timeRange = currentTime,
+            )
+            updateSearchHistory { library.recordSearch(normalized) }
+            searchPage(normalized, page = 1, recallPlan = null, seenIds = emptySet())
+            return
+        }
         val text = term.text.trim()
         if (text.isEmpty()) return
-        if (term.mode == SearchMode.Keyword) {
-            val link = parseJmLink(text)
-            if (link != null) {
-                searchJob?.cancel()
-                _search.value = SearchState(draft = "JM${link.id}")
-                openJmLink(link)
-                return
-            }
-            if (looksLikeWebLink(text)) {
-                searchJob?.cancel()
-                _search.value = SearchState(draft = text, submitted = text, error = "未识别到 JM 漫画链接")
-                return
-            }
+        if (term.mode == SearchMode.Author) {
+            val normalized = SearchTerm.forAuthor(text, currentSort, currentTime)
+            _search.value = SearchState(
+                draft = text,
+                submitted = text,
+                mode = SearchMode.Author,
+                tagMatchMode = _search.value.tagMatchMode,
+                sortOrder = currentSort,
+                timeRange = currentTime,
+            )
+            updateSearchHistory { library.recordSearch(normalized) }
+            searchPage(normalized, page = 1, recallPlan = null, seenIds = emptySet())
+            return
         }
-        val normalized = term.copy(text = text)
-        _search.value = SearchState(draft = text, submitted = text, mode = term.mode)
+        val link = parseJmLink(text)
+        if (link != null) {
+            searchJob?.cancel()
+            _search.value = SearchState(
+                draft = "JM${link.id}",
+                mode = SearchMode.Keyword,
+                tagMatchMode = _search.value.tagMatchMode,
+                sortOrder = currentSort,
+                timeRange = currentTime,
+            )
+            openJmLink(link)
+            return
+        }
+        if (looksLikeWebLink(text)) {
+            searchJob?.cancel()
+            _search.value = SearchState(
+                draft = text,
+                submitted = text,
+                mode = SearchMode.Keyword,
+                tagMatchMode = _search.value.tagMatchMode,
+                sortOrder = currentSort,
+                timeRange = currentTime,
+                error = "未识别到 JM 漫画链接",
+            )
+            return
+        }
+        val normalized = SearchTerm(text = text, mode = SearchMode.Keyword, sortOrder = currentSort, timeRange = currentTime)
+        _search.value = SearchState(
+            draft = text,
+            submitted = text,
+            mode = SearchMode.Keyword,
+            tagMatchMode = _search.value.tagMatchMode,
+            sortOrder = currentSort,
+            timeRange = currentTime,
+        )
         updateSearchHistory { library.recordSearch(normalized) }
-        searchPage(normalized, 1)
+        searchPage(normalized, page = 1, recallPlan = null, seenIds = emptySet())
     }
 
     fun clearSearchHistory() = updateSearchHistory(library::clearSearches)
@@ -523,34 +1004,71 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
 
     fun nextPage() {
         val current = _search.value
-        val query = current.submitted ?: return
+        val term = current.submittedTerm() ?: return
         val page = current.nextPage ?: return
-        if (!current.loading) searchPage(SearchTerm(query, current.mode), page)
+        if (!current.loading) {
+            searchPage(
+                term = term,
+                page = page,
+                recallPlan = current.recallPlan,
+                seenIds = current.entries.mapTo(mutableSetOf(), ComicSummary::id),
+            )
+        }
     }
 
     fun retrySearch() {
         val current = _search.value
-        val query = current.submitted ?: return
-        if (!current.loading) searchPage(SearchTerm(query, current.mode), current.nextPage ?: 1)
+        val term = current.submittedTerm() ?: return
+        if (!current.loading) {
+            searchPage(
+                term = term,
+                page = current.nextPage ?: 1,
+                recallPlan = current.recallPlan,
+                seenIds = current.entries.mapTo(mutableSetOf(), ComicSummary::id),
+            )
+        }
     }
 
-    private fun searchPage(term: SearchTerm, page: Int) {
+    private fun SearchState.submittedTerm(): SearchTerm? = when (mode) {
+        SearchMode.Keyword -> submitted?.let { SearchTerm(it, SearchMode.Keyword, sortOrder = sortOrder, timeRange = timeRange) }
+        SearchMode.Author -> submitted?.let { SearchTerm.forAuthor(it, sortOrder, timeRange) }
+        SearchMode.Tag -> submittedTags.takeIf { it.isNotEmpty() }?.let {
+            SearchTerm.forTags(it, tagMatchMode, submittedExcludedTags, sortOrder, timeRange)
+        }
+    }
+
+    private fun searchPage(term: SearchTerm, page: Int, recallPlan: TagRecallPlan?, seenIds: Set<String>) {
         if (term.mode == SearchMode.Keyword && looksLikeWebLink(term.text)) return
         searchJob?.cancel()
-        _search.update { it.copy(loading = true, error = null) }
+        _search.update { it.copy(loading = true, error = null, scanProgress = null) }
+        val globalBlocked = blockedTags.value
         searchJob = viewModelScope.launch {
             request(
-                load = { source.search(term, page) },
+                load = {
+                    source.search(
+                        term = term,
+                        page = page,
+                        recallPlan = recallPlan,
+                        seenIds = seenIds,
+                        globalBlockedTags = globalBlocked,
+                        onTagProgress = { progress ->
+                            _search.update { it.copy(scanProgress = progress) }
+                        },
+                    )
+                },
                 success = { result ->
                     _search.update {
                         it.copy(
                             entries = (it.entries + result.entries).distinctBy(ComicSummary::id),
-                            nextPage = (page + 1).takeIf { result.hasNext },
+                            nextPage = result.nextPage ?: (page + 1).takeIf { result.hasNext },
+                            recallPlan = result.recallPlan ?: it.recallPlan,
+                            scannedPages = it.scannedPages + result.scannedPages,
+                            scanProgress = null,
                             loading = false,
                         )
                     }
                 },
-                failure = { message -> _search.update { it.copy(loading = false, error = message) } },
+                failure = { message -> _search.update { it.copy(loading = false, scanProgress = null, error = message) } },
             )
         }
     }

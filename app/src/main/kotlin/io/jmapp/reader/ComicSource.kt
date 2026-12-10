@@ -42,11 +42,29 @@ import kotlinx.coroutines.withContext
 
 internal interface ComicSource {
     suspend fun recommendations(): List<ComicSummary>
+    suspend fun weeklyPicks(issueId: String? = null): WeeklyPicksData
+    suspend fun serializationComics(page: Int): SearchPage
+    suspend fun promoteSections(): List<PromoteSection>
     suspend fun categories(): List<ComicCategory>
-    suspend fun categoryComics(category: ComicCategory, page: Int): SearchPage
-    suspend fun search(term: SearchTerm, page: Int): SearchPage
+    suspend fun tagCatalog(): List<TagGroup>
+    suspend fun categoryComics(
+        category: ComicCategory,
+        page: Int,
+        sortOrder: ComicSortOrder = ComicSortOrder.Latest,
+        timeRange: ComicTimeRange = ComicTimeRange.All,
+    ): SearchPage
+    suspend fun search(
+        term: SearchTerm,
+        page: Int,
+        recallPlan: TagRecallPlan? = null,
+        seenIds: Set<String> = emptySet(),
+        globalBlockedTags: List<String> = emptyList(),
+        onTagProgress: ((TagScanProgress) -> Unit)? = null,
+    ): SearchPage
     suspend fun detail(id: String): ComicDetail
     suspend fun pages(chapterId: String): List<MangaPage>
+    suspend fun inspectDomains(reprobe: Boolean = false): List<DomainNode>
+    suspend fun selectDomain(host: String?)
 }
 
 internal open class SourceException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -59,6 +77,8 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
     private val clientLock = Mutex()
     private var currentClient: JmApiClient? = null
     private var uncachedClient: JmApiClient? = null
+    @Volatile
+    private var preferredHost: String? = null
     private val imageSlots = Semaphore(3)
     private val imagePriority = ImageRequestPriority()
     private val imageLocks = Array(16) { Mutex() }
@@ -84,14 +104,15 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
     private val images = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
+    private val albumTagsCache = LruCache<String, List<String>>(2048)
     private val numberQuery = Regex("^(?:JM\\s*)?([0-9]+)$", RegexOption.IGNORE_CASE)
 
     private suspend fun client(): JmApiClient = clientLock.withLock {
-        currentClient ?: newJmClient().also { currentClient = it }
+        currentClient ?: newJmClient(sessionHost = preferredHost).also { currentClient = it }
     }
 
     private suspend fun uncachedClient(): JmApiClient = clientLock.withLock {
-        uncachedClient ?: newJmClient(cacheAlbums = false, routing = chapterRouting).also { uncachedClient = it }
+        uncachedClient ?: newJmClient(sessionHost = preferredHost, cacheAlbums = false, routing = chapterRouting).also { uncachedClient = it }
     }
 
     // https://jmcomic-api-java.readthedocs.io/zh-cn/latest/features/discovery/
@@ -100,6 +121,111 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
         api.getRandomRecommend().orEmpty()
             .ifEmpty { api.getLatest(1).content().orEmpty() }
             .map { it.summary(api) }.filter { it.id.isNotBlank() }.distinctBy(ComicSummary::id)
+    }
+
+    override suspend fun weeklyPicks(issueId: String?): WeeklyPicksData = withContext(Dispatchers.IO) {
+        val api = client()
+        val list = api.getWeeklyPicksList()
+        val issues = list.categories().orEmpty().mapNotNull { cat ->
+            val id = cat.id().orEmpty().trim()
+            val title = cat.title().orEmpty().trim()
+            if (id.isEmpty() || title.isEmpty()) return@mapNotNull null
+            WeeklyPickIssue(id, title, cat.time().orEmpty().trim())
+        }
+        val targetId = issueId?.takeIf { wanted -> issues.any { it.id == wanted } } ?: issues.firstOrNull()?.id
+        val comics = if (targetId != null) {
+            api.getWeeklyPicksDetail(targetId).list().orEmpty()
+                .map { it.summary(api) }
+                .filter { it.id.isNotBlank() }
+                .distinctBy(ComicSummary::id)
+        } else {
+            emptyList()
+        }
+        WeeklyPicksData(issues = issues, selectedIssueId = targetId, comics = comics)
+    }
+
+    override suspend fun serializationComics(page: Int): SearchPage = withContext(Dispatchers.IO) {
+        val api = client()
+        val result = api.getSerialization(page)
+        SearchPage(
+            entries = result.content().orEmpty().map { it.summary(api) }.filter { it.id.isNotBlank() }.distinctBy(ComicSummary::id),
+            hasNext = page < result.totalPages(),
+            nextPage = (page + 1).takeIf { page < result.totalPages() },
+        )
+    }
+
+    override suspend fun promoteSections(): List<PromoteSection> = withContext(Dispatchers.IO) {
+        val api = client()
+        val categories = api.getPromote().orEmpty()
+        categories.mapNotNull { section ->
+            val id = section.id().orEmpty().trim()
+            val title = section.title().orEmpty().trim()
+            if (title.isEmpty()) return@mapNotNull null
+            val rawContent = section.content().orEmpty()
+            val comics = rawContent.mapNotNull { item ->
+                val comicId = item["id"]?.toString()?.trim().orEmpty()
+                if (comicId.isEmpty()) return@mapNotNull null
+                val name = item["name"]?.toString()?.trim().orEmpty().ifBlank { "JM$comicId" }
+                val author = item["author"]?.toString()?.trim().orEmpty()
+                val image = item["image"]?.toString()?.trim()
+                ComicSummary(
+                    id = comicId,
+                    title = name,
+                    author = author,
+                    cover = api.coverImage(comicId, image),
+                )
+            }.distinctBy(ComicSummary::id).ifEmpty {
+                runCatching {
+                    api.getPromoteList(section, 1).content().orEmpty()
+                        .map { it.summary(api) }
+                        .filter { it.id.isNotBlank() }
+                        .distinctBy(ComicSummary::id)
+                }.getOrDefault(emptyList())
+            }
+            if (comics.isEmpty()) return@mapNotNull null
+            PromoteSection(id.ifEmpty { title }, title, comics)
+        }
+    }
+
+    override suspend fun inspectDomains(reprobe: Boolean): List<DomainNode> = withContext(Dispatchers.IO) {
+        val api = client()
+        if (reprobe) {
+            runCatching { api.reprobeDomains() }
+        }
+        val states = runCatching { api.domainStates }.getOrDefault(emptyMap())
+        val latencies = runCatching { api.domainLatency }.getOrDefault(emptyMap())
+        val used = runCatching { api.usedDomain }.getOrNull().orEmpty()
+        val hosts = (states.keys + latencies.keys + listOfNotNull(used.takeIf(String::isNotBlank), preferredHost))
+            .filter(String::isNotBlank)
+            .distinct()
+        hosts.map { host ->
+            val latency = latencies[host]?.takeIf { it in 0..60_000 }
+            val state = states[host] ?: 0
+            val reachable = (latency != null && latency < 60_000) || (latency == null && state == 0)
+            DomainNode(
+                host = host,
+                latencyMs = latency,
+                reachable = reachable,
+                active = host == used || (used.isBlank() && host == preferredHost),
+            )
+        }.sortedWith(
+            compareByDescending<DomainNode> { it.active }
+                .thenByDescending { it.reachable }
+                .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+                .thenBy { it.host },
+        )
+    }
+
+    override suspend fun selectDomain(host: String?) = withContext(Dispatchers.IO) {
+        val cleaned = host?.trim()?.takeIf(String::isNotEmpty)
+        preferredHost = cleaned
+        clientLock.withLock {
+            listOfNotNull(currentClient, uncachedClient).forEach { api ->
+                runCatching {
+                    if (cleaned == null) api.useAutoDomain() else api.useDomain(cleaned)
+                }
+            }
+        }
     }
 
     override suspend fun categories(): List<ComicCategory> = withContext(Dispatchers.IO) {
@@ -113,10 +239,43 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
         categories
     }
 
-    override suspend fun categoryComics(category: ComicCategory, page: Int): SearchPage =
+    override suspend fun tagCatalog(): List<TagGroup> = withContext(Dispatchers.IO) {
+        val api = client()
+        val groups = mutableListOf<TagGroup>()
+        val hot = runCatching { api.getHotTags().orEmpty() }.getOrDefault(emptyList())
+            .map(::normalizeTagToken)
+            .filter(String::isNotBlank)
+            .distinctBy(::canonicalTagKey)
+        if (hot.isNotEmpty()) {
+            groups += TagGroup("热门标签", hot)
+        }
+        val blocks = runCatching { api.getCategoriesList().blocks().orEmpty() }.getOrDefault(emptyList())
+        for (block in blocks) {
+            val title = block.title().orEmpty().trim()
+            val tags = block.content().orEmpty()
+                .map(::normalizeTagToken)
+                .filter(String::isNotBlank)
+                .distinctBy(::canonicalTagKey)
+            if (title.isNotBlank() && tags.isNotEmpty()) {
+                groups += TagGroup(title, tags)
+            }
+        }
+        if (groups.isEmpty()) throw SourceException("图源暂时没有返回标签列表，可直接手动输入标签")
+        groups
+    }
+
+    override suspend fun categoryComics(
+        category: ComicCategory,
+        page: Int,
+        sortOrder: ComicSortOrder,
+        timeRange: ComicTimeRange,
+    ): SearchPage =
         withContext(Dispatchers.IO) {
             val api = client()
-            val query = SearchQuery.Builder().page(page).orderBy(OrderBy.LATEST)
+            val query = SearchQuery.Builder()
+                .page(page)
+                .orderBy(sortOrder.apiValue)
+                .time(timeRange.apiValue)
             val filter = Category.values().firstOrNull { it.value == category.code }
             val result = if (filter != null) {
                 api.getCategories(query.category(filter).build())
@@ -131,15 +290,83 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
             )
         }
 
-    override suspend fun search(term: SearchTerm, page: Int): SearchPage =
+    override suspend fun search(
+        term: SearchTerm,
+        page: Int,
+        recallPlan: TagRecallPlan?,
+        seenIds: Set<String>,
+        globalBlockedTags: List<String>,
+        onTagProgress: ((TagScanProgress) -> Unit)?,
+    ): SearchPage =
         withContext(Dispatchers.IO) {
             val api = client()
-            val id = if (term.mode == SearchMode.Keyword) numberQuery.matchEntire(term.text)?.groupValues?.get(1) else null
+            val allExcluded = mergeTagLists(term.normalizedExcludedTags, globalBlockedTags)
+            if (term.mode == SearchMode.Tag) {
+                val requiredTags = term.normalizedTags
+                if (requiredTags.isEmpty()) {
+                    return@withContext SearchPage(emptyList(), false)
+                }
+                return@withContext scanMatchingTagPages(
+                    requiredTags = requiredTags,
+                    matchMode = term.tagMatchMode,
+                    startPage = page,
+                    excludedTags = allExcluded,
+                    preferredPlan = recallPlan,
+                    alreadySeenIds = seenIds,
+                    onProgress = onTagProgress,
+                    fetchPage = { plan, rawPage ->
+                        val response = api.search(
+                            SearchQuery.Builder()
+                                .text(plan.queryText)
+                                .mainTag(plan.mainTag)
+                                .orderBy(term.sortOrder.apiValue)
+                                .time(term.timeRange.apiValue)
+                                .page(rawPage)
+                                .build(),
+                        )
+                        val candidates = response.content().orEmpty().map { meta ->
+                            val inline = meta.tags().orEmpty().filter(String::isNotBlank)
+                            if (inline.isNotEmpty() && !meta.id().isNullOrBlank()) {
+                                albumTagsCache.put(meta.id(), inline)
+                            }
+                            RawTagCandidate(meta.summary(api), inline)
+                        }
+                        RawTagSearchPage(
+                            candidates = candidates,
+                            hasNext = rawPage < response.totalPages(),
+                        )
+                    },
+                    fetchAlbumTags = { albumId ->
+                        albumTagsCache.get(albumId) ?: api.getAlbum(albumId).tags().orEmpty()
+                            .filter(String::isNotBlank)
+                            .also { albumTagsCache.put(albumId, it) }
+                    },
+                )
+            }
+            if (term.mode == SearchMode.Author) {
+                val response = api.search(
+                    SearchQuery.Builder()
+                        .text(term.text)
+                        .mainTag(SearchMainTag.AUTHOR)
+                        .orderBy(term.sortOrder.apiValue)
+                        .time(term.timeRange.apiValue)
+                        .page(page)
+                        .build(),
+                )
+                return@withContext SearchPage(
+                    entries = response.content().orEmpty().map { it.summary(api) },
+                    hasNext = page < response.totalPages(),
+                )
+            }
+            val id = numberQuery.matchEntire(term.text)?.groupValues?.get(1)
             if (id != null) {
                 return@withContext SearchPage(listOf(api.getAlbum(id).summary(api)), false)
             }
-            val query = SearchQuery.Builder().text(term.text).page(page)
-            if (term.mode == SearchMode.Tag) query.mainTag(SearchMainTag.TAG)
+            val query = SearchQuery.Builder()
+                .text(term.text)
+                .orderBy(term.sortOrder.apiValue)
+                .time(term.timeRange.apiValue)
+                .page(page)
             val response = api.search(query.build())
             SearchPage(
                 entries = response.content().orEmpty().map { it.summary(api) },
@@ -154,10 +381,12 @@ internal class JmComicSource(private val diskCache: ReaderDiskCache, private val
     private suspend fun loadDetail(id: String, fresh: Boolean): ComicDetail = withContext(Dispatchers.IO) {
         val api = if (fresh) uncachedClient() else client()
         val album = api.getAlbum(id)
+        val tags = album.tags().orEmpty().filter { it.isNotBlank() }
+        if (tags.isNotEmpty()) albumTagsCache.put(album.id(), tags)
         ComicDetail(
             summary = album.summary(api),
             description = album.description().orEmpty().trim(),
-            tags = album.tags().orEmpty().filter { it.isNotBlank() },
+            tags = tags,
             chapters = album.orderedChapters(),
             needsPurchase = album.price()?.toBigDecimalOrNull()?.signum() == 1,
         )
