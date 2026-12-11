@@ -50,6 +50,7 @@ internal fun HomeScreen(
     promotes: LoadState<List<PromoteSection>>?,
     layout: CatalogLayout,
     latest: ReadingProgress?,
+    scroll: LazyGridState,
     onSelectFeed: (HomeFeed) -> Unit,
     onSelectWeeklyIssue: (String) -> Unit,
     onReloadWeekly: () -> Unit,
@@ -62,7 +63,7 @@ internal fun HomeScreen(
     onContinue: (ReadingProgress) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    ComicGrid(layout, modifier) {
+    ComicGrid(layout, modifier, state = scroll) {
         item(key = "home-search", contentType = "search", span = { GridItemSpan(maxLineSpan) }) {
             GlassSurface(
                 onClick = onSearch,

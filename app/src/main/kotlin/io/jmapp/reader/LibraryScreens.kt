@@ -19,7 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
@@ -75,7 +75,6 @@ internal fun SearchScreen(
     blockedTags: List<String>,
     recent: ReadingProgress?,
     searches: List<SearchTerm>,
-    scroll: LazyGridState,
     onModeChange: (SearchMode) -> Unit,
     onChange: (String) -> Unit,
     onSearch: () -> Unit,
@@ -104,19 +103,14 @@ internal fun SearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    var showTagPicker by rememberSaveable { mutableStateOf(true) }
+    val scroll = rememberLazyGridState()
+    var showTagPicker by rememberSaveable(state.submitted, state.mode) { mutableStateOf(state.submitted == null) }
     var activeTagGroup by rememberSaveable { mutableIntStateOf(0) }
     var pickAsExcluded by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.submitted == null, scroll) {
         if (state.submitted == null) scroll.scrollToItem(0)
     }
-    LaunchedEffect(state.submitted, state.mode) {
-        if (state.mode == SearchMode.Tag) {
-            showTagPicker = state.submitted == null
-        }
-    }
-
     val previewTagCount = remember(state.selectedTags, state.draft, pickAsExcluded) {
         if (pickAsExcluded) state.selectedTags.size
         else mergeTagLists(state.selectedTags, parseTagTokens(state.draft)).size

@@ -60,6 +60,26 @@ internal sealed interface Screen {
     }
 }
 
+internal fun Screen.stateKeys(tab: MainTab): List<String> {
+    fun childOf(parent: Screen, key: String): List<String> {
+        val parentKeys = parent.stateKeys(tab)
+        return parentKeys + "${parentKeys.size}:$key"
+    }
+
+    return when (this) {
+        Screen.Browse.Main -> listOf("main:${tab.name}")
+        is Screen.Browse.Search -> childOf(returnTo?.detail ?: Screen.Browse.Main, "search")
+        Screen.Browse.History -> childOf(Screen.Browse.Main, "history")
+        Screen.Browse.Favorites -> childOf(Screen.Browse.Main, "favorites")
+        Screen.Browse.FollowUpdates -> childOf(Screen.Browse.Main, "follow-updates")
+        Screen.Browse.Downloads -> childOf(Screen.Browse.Main, "downloads")
+        is Screen.Browse.DownloadFolder -> childOf(Screen.Browse.Downloads, "download-folder:${comic.id}")
+        Screen.Browse.About -> childOf(Screen.Browse.Main, "about")
+        is Screen.Detail -> childOf(origin, "detail:$id")
+        is Screen.Reader -> childOf(returnTo, "reader:${chapter.id}")
+    }
+}
+
 internal data class SearchState(
     val draft: String = "",
     val submitted: String? = null,

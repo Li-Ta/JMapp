@@ -58,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -65,6 +66,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -259,7 +261,9 @@ private fun JMApp(
         installAllowed = context.packageManager.canRequestPackageInstalls()
         updates.check()
     }
-    val searchScroll = rememberLazyGridState()
+    // Keep the grid's item keys when the first reading adds a resume card above the comics.
+    // https://developer.android.com/reference/kotlin/androidx/compose/foundation/lazy/grid/package-summary
+    val homeScroll = key(tab) { rememberLazyGridState() }
     val snackbar = remember { SnackbarHostState() }
     var showCache by rememberSaveable { mutableStateOf(false) }
     var showReadingBackup by rememberSaveable { mutableStateOf(false) }
@@ -443,404 +447,406 @@ private fun JMApp(
             },
             contentWindowInsets = WindowInsets.safeDrawing,
         ) { insets ->
-        val modifier = Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()
-        when (val screen = destination) {
-            Screen.Browse.Main -> when (tab) {
-                MainTab.Home -> {
-                    val homeFeed by model.homeFeed.collectAsStateWithLifecycle()
-                    val recommendations by model.recommendations.collectAsStateWithLifecycle()
-                    val weeklyPicks by model.weeklyPicks.collectAsStateWithLifecycle()
-                    val serialization by model.serialization.collectAsStateWithLifecycle()
-                    val promotes by model.promotes.collectAsStateWithLifecycle()
-                    HomeScreen(
-                        feed = homeFeed,
-                        recommendations = recommendations,
-                        weeklyPicks = weeklyPicks,
-                        serialization = serialization,
-                        promotes = promotes,
-                        layout = appearance.catalog,
-                        latest = recent.firstOrNull(),
-                        onSelectFeed = model::selectHomeFeed,
-                        onSelectWeeklyIssue = model::loadWeeklyPicks,
-                        onReloadWeekly = { model.loadWeeklyPicks((weeklyPicks as? LoadState.Ready)?.data?.selectedIssueId) },
-                        onLoadMoreSerialization = { model.loadSerialization(reset = false) },
-                        onReloadSerialization = { model.loadSerialization(reset = true) },
-                        onReloadPromotes = model::loadPromotes,
-                        onSearch = model::showSearch,
-                        onRefresh = model::refreshHome,
-                        onComic = { model.showDetail(it) },
-                        onContinue = openProgress,
-                        modifier = modifier,
-                    )
-                }
-                MainTab.Categories -> {
-                    val categories by model.categories.collectAsStateWithLifecycle()
-                    val category by model.category.collectAsStateWithLifecycle()
-                    CategoriesScreen(
-                        categories = categories,
-                        selected = category,
-                        layout = appearance.catalog,
-                        onReload = model::loadCategories,
-                        onSelect = model::selectCategory,
-                        onSortOrder = model::setCategorySortOrder,
-                        onTimeRange = model::setCategoryTimeRange,
-                        onLoadMore = model::loadMoreCategory,
-                        onComic = { model.showDetail(it) },
-                        modifier = modifier,
-                    )
-                }
-                MainTab.Profile -> {
-                    val account by accountModel.state.collectAsStateWithLifecycle()
-                    val blockedTags by model.blockedTags.collectAsStateWithLifecycle()
-                    val accountId = account.account?.id
-                    val lifecycle = LocalLifecycleOwner.current.lifecycle
-                    LaunchedEffect(lifecycle, accountId) {
-                        if (accountId == null) return@LaunchedEffect
-                        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                            accountModel.refreshDailyWhileVisible(accountId)
+            val modifier = Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()
+            SaveableScreenContent(destination, tab) {
+                when (val screen = destination) {
+                    Screen.Browse.Main -> when (tab) {
+                        MainTab.Home -> {
+                            val homeFeed by model.homeFeed.collectAsStateWithLifecycle()
+                            val recommendations by model.recommendations.collectAsStateWithLifecycle()
+                            val weeklyPicks by model.weeklyPicks.collectAsStateWithLifecycle()
+                            val serialization by model.serialization.collectAsStateWithLifecycle()
+                            val promotes by model.promotes.collectAsStateWithLifecycle()
+                            HomeScreen(
+                                feed = homeFeed,
+                                recommendations = recommendations,
+                                weeklyPicks = weeklyPicks,
+                                serialization = serialization,
+                                promotes = promotes,
+                                layout = appearance.catalog,
+                                latest = recent.firstOrNull(),
+                                scroll = homeScroll,
+                                onSelectFeed = model::selectHomeFeed,
+                                onSelectWeeklyIssue = model::loadWeeklyPicks,
+                                onReloadWeekly = { model.loadWeeklyPicks((weeklyPicks as? LoadState.Ready)?.data?.selectedIssueId) },
+                                onLoadMoreSerialization = { model.loadSerialization(reset = false) },
+                                onReloadSerialization = { model.loadSerialization(reset = true) },
+                                onReloadPromotes = model::loadPromotes,
+                                onSearch = model::showSearch,
+                                onRefresh = model::refreshHome,
+                                onComic = { model.showDetail(it) },
+                                onContinue = openProgress,
+                                modifier = modifier,
+                            )
                         }
-                    }
-                    ProfileScreen(
-                        state = account,
-                        latest = recent.firstOrNull(),
-                        uiStyle = appearance.uiStyle,
-                        themeMode = appearance.themeMode,
-                        blockedTagsCount = blockedTags.size,
-                        privacyLockEnabled = appearance.privacyLockEnabled,
-                        privacyScreenSecure = appearance.privacyScreenSecure,
-                        onToggleLiquidUi = model::setLiquidUiEnabled,
-                        onSelectUiStyle = model::selectUiStyle,
-                        onSelectThemeMode = model::selectThemeMode,
-                        onSignIn = accountModel::signIn,
-                        onSignOut = accountModel::signOut,
-                        onClearExpiredSession = accountModel::clearExpiredSession,
-                        onCheckIn = accountModel::checkIn,
-                        onRefreshDaily = accountModel::refreshDaily,
-                        onFavorites = model::showFavorites,
-                        onFollowUpdates = model::showFollowUpdates,
-                        onHistory = model::showHistory,
-                        onBlockedTags = { showBlockedTags = true },
-                        onReadingBackup = { showReadingBackup = true },
-                        onDownloads = model::showDownloads,
-                        onCache = { showCache = true },
-                        onPrivacy = { showPrivacy = true },
-                        onNetworkRoutes = {
-                            showNetworkRoutes = true
-                            model.inspectDomains(reprobe = false)
-                        },
-                        onAbout = model::showAbout,
-                        onContinue = openProgress,
-                        modifier = modifier,
-                    )
-                }
-            }
-            is Screen.Browse.Search -> {
-                val search by model.search.collectAsStateWithLifecycle()
-                val tagCatalog by model.tagCatalog.collectAsStateWithLifecycle()
-                val tagPresets by model.tagPresets.collectAsStateWithLifecycle()
-                val blockedTags by model.blockedTags.collectAsStateWithLifecycle()
-                val searches by model.recentSearches.collectAsStateWithLifecycle()
-                SearchScreen(
-                    state = search,
-                    layout = appearance.catalog,
-                    tagCatalog = tagCatalog,
-                    tagPresets = tagPresets,
-                    blockedTags = blockedTags,
-                    recent = recent.firstOrNull(),
-                    searches = searches,
-                    scroll = if (screen.returnTo == null) searchScroll else rememberLazyGridState(),
-                    onModeChange = model::selectSearchMode,
-                    onChange = model::editSearch,
-                    onSearch = model::submitSearch,
-                    onSortOrder = model::setSearchSortOrder,
-                    onTimeRange = model::setSearchTimeRange,
-                    onToggleTag = model::toggleSearchTag,
-                    onToggleExcludedTag = model::toggleExcludedTag,
-                    onAddTagsFromDraft = model::addSearchTagsFromDraft,
-                    onRemoveTag = model::removeSearchTag,
-                    onRemoveExcludedTag = model::removeExcludedTag,
-                    onClearSelectedTags = model::clearSelectedTags,
-                    onTagMatchMode = model::setTagMatchMode,
-                    onSavePreset = { model.saveCurrentTagPreset() },
-                    onApplyPreset = model::applyTagPreset,
-                    onDeletePreset = model::deleteTagPreset,
-                    onManageBlockedTags = { showBlockedTags = true },
-                    onReloadTagCatalog = { model.loadTagCatalog(force = true) },
-                    onRecentSearch = model::startSearch,
-                    onClearSearches = model::clearSearchHistory,
-                    onComic = { model.showDetail(it) },
-                    onContinue = openProgress,
-                    onRetry = model::retrySearch,
-                    onNext = model::nextPage,
-                    modifier = modifier,
-                )
-            }
-            Screen.Browse.History -> ContinueScreen(recent, openProgress, modifier)
-            Screen.Browse.FollowUpdates -> {
-                val followed by model.followedComics.collectAsStateWithLifecycle(emptyList())
-                val checking by model.checkingFollows.collectAsStateWithLifecycle()
-                val adding by model.addingFollowDownloads.collectAsStateWithLifecycle()
-                val downloads by model.downloads.collectAsStateWithLifecycle()
-                val saved = remember(downloads.saved) { downloads.saved.mapTo(mutableSetOf(), OfflineChapter::key) }
-                val queued = remember(downloads.tasks) { downloads.tasks.mapTo(mutableSetOf(), DownloadTask::key) }
-                FollowUpdatesScreen(
-                    followed = followed,
-                    checking = checking,
-                    saved = saved,
-                    queued = queued,
-                    adding = adding,
-                    onRead = { comic, chapter -> model.showDetail(comic, openChapterId = chapter) },
-                    onDownload = { comic, chapter ->
-                        model.downloadFollowedChapter(comic, chapter)
-                        askDownloadNotifications()
-                    },
-                    modifier = modifier,
-                )
-            }
-            Screen.Browse.About -> AboutScreen(
-                status = updateState.status,
-                download = updateDownload,
-                onCheck = { updates.check(manual = true) },
-                onDownload = updateDownloads::enqueue,
-                onInstall = { updateDownloads.requestInstall(it, true) },
-                onDiscard = updateDownloads::discard,
-                modifier = modifier,
-            )
-            Screen.Browse.Downloads -> {
-                val downloads by model.downloads.collectAsStateWithLifecycle()
-                val order by model.offlineOrder.collectAsStateWithLifecycle(OfflineLibraryOrder.Title)
-                val filter by model.offlineFilter.collectAsStateWithLifecycle()
-                val comicIds = remember(downloads.saved) { downloads.saved.map { it.key.comicId }.toSet() }
-                DownloadsScreen(
-                    state = downloads,
-                    reading = bookReadings(model, comicIds),
-                    recent = recent,
-                    order = order,
-                    onOrder = model::setOfflineOrder,
-                    filter = filter,
-                    onFilter = model::setOfflineFilter,
-                    onFolder = model::showDownloadFolder,
-                    onResume = model::resumeDownload,
-                    onContinueDownload = model::continueDownload,
-                    onContinueAll = model::continueAllDownloads,
-                    onPause = model::pauseDownload,
-                    onPauseAll = model::pauseAllDownloads,
-                    onPrioritize = model::prioritizeDownload,
-                    onPauseComic = model::pauseDownloadComic,
-                    onContinueComic = model::continueDownloadComic,
-                    onPrioritizeComic = model::prioritizeDownloadComic,
-                    onRetryNetwork = model::retryNetworkDownloads,
-                    onReauthorize = reauthorizeDownload,
-                    onRecheckSpace = model::recheckDownloadSpace,
-                    onClearReaderCache = { showCache = true },
-                    onRescan = model::rescanDownloads,
-                    onWifiOnly = model::setDownloadWifiOnly,
-                    onAllowMobile = model::allowMobileDownloads,
-                    onDiscard = model::discardDownload,
-                    onCancel = model::cancelDownloads,
-                    onChooseLocation = {
-                        val start = downloads.location.tree ?: DocumentsContract.buildDocumentUri(
-                            EXTERNAL_STORAGE_DOCUMENTS, "primary:Download",
-                        )
-                        downloadLocationPicker.launch(start)
-                    },
-                    onUsePrivateLocation = { model.selectDownloadLocation(null) },
-                    onTransferDownloads = model::transferExistingDownloads,
-                    modifier = modifier,
-                )
-            }
-            is Screen.Browse.DownloadFolder -> {
-                val downloads by model.downloads.collectAsStateWithLifecycle()
-                val folder = remember(downloads.saved, screen.comic.id) {
-                    val entries = downloads.saved.filter { it.key.comicId == screen.comic.id }
-                    entries.firstOrNull()?.let { OfflineComic(it.comic, entries) }
-                }
-                val reading = bookReadings(model, setOf(screen.comic.id))[screen.comic.id] ?: ComicReading(screen.comic.id)
-                DownloadFolderScreen(
-                    folder = folder,
-                    state = downloads,
-                    reading = reading,
-                    onOpen = model::openDownload,
-                    onResume = model::resumeDownload,
-                    onRemove = model::removeDownload,
-                    onClean = model::cleanDownloads,
-                    onInspect = { model.inspectDownload(screen.comic.id) },
-                    onRepair = {
-                        model.enqueueRepairs(it)
-                        askDownloadNotifications()
-                    },
-                    modifier = modifier,
-                )
-            }
-            Screen.Browse.Favorites -> {
-                val account by accountModel.state.collectAsStateWithLifecycle()
-                val tracking by accountModel.favoriteCatalogs.collectAsStateWithLifecycle()
-                val downloads by model.downloads.collectAsStateWithLifecycle()
-                val followed by model.followedComics.collectAsStateWithLifecycle(emptyList())
-                val accountId = account.account?.id
-                var needsFavoriteRefresh by remember(accountId) { mutableStateOf(true) }
-                LaunchedEffect(accountId, account.busy, favorites.attempted, favoriteUpdatesOnly, needsFavoriteRefresh) {
-                    val firstLoad = !favorites.attempted
-                    if (accountId != null && !account.busy && (firstLoad || favoriteUpdatesOnly && needsFavoriteRefresh)) {
-                        if (accountModel.refreshFavorites(refreshFolders = firstLoad)) needsFavoriteRefresh = false
-                    }
-                }
-                val favoriteScope = accountId?.let { FavoriteUpdateScope(it, favorites.folderId, favorites.updateRevision) }
-                val comicIds = remember(favorites.comics) { favorites.comics.map(ComicSummary::id).toSet() }
-                val books = bookReadings(model, comicIds)
-                val bookmarks = remember(books) { books.mapNotNull { (id, book) -> book.bookmark()?.let { id to it } }.toMap() }
-                val checked = tracking.takeIf { it.updateScope == favoriteScope && !needsFavoriteRefresh }
-                val canCheck = favoriteScope != null && !account.busy && !needsFavoriteRefresh && favorites.readyForUpdateCheck
-                val checkedCount = comicIds.count { checked?.isChecked(it) == true }
-                val updating = favoriteUpdatesOnly && (needsFavoriteRefresh || checkedCount < comicIds.size || checked?.checking == true)
-                val updates = remember(checked, books, comicIds) {
-                    comicIds.mapNotNull { id -> checked?.catalogs?.get(id)?.updatesSince(books[id])?.let { id to it } }.toMap()
-                }
-                val queuedKeys = downloads.tasks.map(DownloadTask::key)
-                val occupied = remember(downloads.saved, queuedKeys) {
-                    downloads.saved.mapTo(mutableSetOf(), OfflineChapter::key).apply { addAll(queuedKeys) }
-                }
-                val downloadable = remember(updates, favoriteUpdatesOnly, occupied, downloads.loading) {
-                    if (!favoriteUpdatesOnly || downloads.loading) emptyMap()
-                    else updates.mapNotNull { (id, update) ->
-                        val pending = update.chapters.filterNot { OfflineKey(id, it.id) in occupied }
-                        if (update.cached || update.comic.needsPurchase || pending.isEmpty()) null else id to update.copy(chapters = pending)
-                    }.toMap()
-                }
-                DisposableEffect(accountModel) { onDispose { accountModel.pauseFavoriteUpdates() } }
-                LaunchedEffect(favoriteScope, favoriteUpdatesOnly, comicIds, canCheck) {
-                    if (favoriteUpdatesOnly && favoriteScope != null && canCheck) accountModel.checkFavoriteUpdates(favoriteScope)
-                    else accountModel.pauseFavoriteUpdates()
-                }
-                LaunchedEffect(favoriteUpdatesOnly, canCheck, checkedCount, updating, favorites.nextPage) {
-                    if (favoriteUpdatesOnly && canCheck && !updating && favorites.nextPage != null) accountModel.moreFavorites()
-                }
-                FavoritesScreen(
-                    state = favorites,
-                    account = account,
-                    layout = appearance.catalog,
-                    onLogin = model::goBack,
-                    onRefresh = { accountModel.refreshFavorites() },
-                    onRetryUpdates = {
-                        if (canCheck) accountModel.checkFavoriteUpdates(favoriteScope, retryFailures = true)
-                    },
-                    onFolder = accountModel::selectFavoriteFolder,
-                    onOrder = accountModel::selectFavoriteOrder,
-                    onCreate = accountModel::createFavoriteFolder,
-                    onRename = accountModel::renameFavoriteFolder,
-                    onDelete = accountModel::deleteFavoriteFolder,
-                    bookmarks = bookmarks,
-                    tracking = FavoriteUpdateResults(
-                        updates = updates,
-                        downloadable = downloadable,
-                        onlyUpdates = favoriteUpdatesOnly,
-                        checking = updating || favoriteUpdatesOnly && favorites.nextPage != null && favorites.error == null,
-                        checked = checkedCount,
-                        failures = comicIds.count { it in checked?.failed.orEmpty() },
-                    ),
-                    onToggleUpdates = {
-                        if (favoriteUpdatesOnly) {
-                            favoriteUpdatesOnly = false
-                            accountModel.pauseFavoriteUpdates()
-                        } else if (accountModel.refreshFavorites(refreshFolders = false)) {
-                            needsFavoriteRefresh = false
-                            favoriteUpdatesOnly = true
+                        MainTab.Categories -> {
+                            val categories by model.categories.collectAsStateWithLifecycle()
+                            val category by model.category.collectAsStateWithLifecycle()
+                            CategoriesScreen(
+                                categories = categories,
+                                selected = category,
+                                layout = appearance.catalog,
+                                onReload = model::loadCategories,
+                                onSelect = model::selectCategory,
+                                onSortOrder = model::setCategorySortOrder,
+                                onTimeRange = model::setCategoryTimeRange,
+                                onLoadMore = model::loadMoreCategory,
+                                onComic = { model.showDetail(it) },
+                                modifier = modifier,
+                            )
                         }
-                    },
-                    onOpenUpdate = { id, chapter -> model.showDetail(id, openChapterId = chapter) },
-                    onDownloadUpdates = { updatesToDownload ->
-                        submitDownloads(updatesToDownload.map { update ->
-                            ChapterDownloadRequest(update.comic, update.chapters.mapTo(mutableSetOf(), Chapter::id))
-                        })
-                    },
-                    followed = followed,
-                    followNotificationsEnabled = followNotificationsReady,
-                    onFollow = { comics, enabled ->
-                        model.setFollowedComics(comics, enabled)
-                        if (enabled) askDownloadNotifications()
-                    },
-                    onFollowNotificationSettings = {
-                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                    },
-                    onNext = accountModel::moreFavorites,
-                    onOpen = { model.showDetail(it) },
-                    onResume = { model.showDetail(it, continueWhenReady = true) },
-                    onManage = accountModel::editFavorite,
-                    onMultiselect = accountModel::startFavoriteSelection,
-                    onSelect = accountModel::toggleFavoriteSelection,
-                    onClearSelection = accountModel::clearFavoriteSelection,
-                    onBatch = accountModel::submitFavoriteBatch,
-                    modifier = modifier,
-                )
-            }
-            is Screen.Detail -> {
-                val detail by model.detail.collectAsStateWithLifecycle()
-                val account by accountModel.state.collectAsStateWithLifecycle()
-                val reading by model.comicReading.collectAsStateWithLifecycle()
-                val saved = model.downloads.collectAsStateWithLifecycle().value.saved
-                val downloaded = remember(saved, screen.id) {
-                    saved.asSequence().filter { it.key.comicId == screen.id }.map { it.key.chapterId }.toSet()
-                }
-                DetailScreen(
-                    state = detail,
-                    reading = reading,
-                    downloaded = downloaded,
-                    signedIn = account.account != null,
-                    favoriteEnabled = account.account != null && !account.busy,
-                    onRetry = { model.showDetail(screen.id, screen.continueWhenReady, screen.openChapterId, screen.resolveSharedChapter) },
-                    onRead = { comic, chapter, position -> model.showReader(comic, chapter, position) },
-                    onMark = model::markChapter,
-                    onDownload = { downloadComic = it },
-                    onFavorite = accountModel::editFavorite,
-                    onTag = model::searchTag,
-                    onAuthor = model::searchAuthor,
-                    modifier = modifier,
-                )
-            }
-            is Screen.Reader -> {
-                val pages by model.pages.collectAsStateWithLifecycle()
-                val saveMessage by model.saveMessage.collectAsStateWithLifecycle()
-                val downloads = if (screen.offlineOnly) model.downloads.collectAsStateWithLifecycle().value else null
-                val canPrefetch = !screen.offlineOnly && model.canPrefetchChapter.collectAsStateWithLifecycle().value
-                key(screen.chapter.id) {
-                    ReaderScreen(
-                        destination = screen,
-                        state = pages,
-                        width = readerPreferences.width ?: appearance.defaultReaderWidth,
-                        mode = readerPreferences.mode,
-                        warmFilter = appearance.readerWarmFilter,
-                        dimFilter = appearance.readerDimFilter,
-                        autoScrollSpeed = appearance.autoScrollSpeed,
-                        onCycleAutoScrollSpeed = {
-                            val values = AutoScrollSpeed.entries
-                            val next = values[(values.indexOf(appearance.autoScrollSpeed) + 1) % values.size]
-                            model.setAutoScrollSpeed(next)
-                        },
-                        canPrefetchChapter = canPrefetch,
-                        saveMessage = saveMessage,
-                        onRetry = { model.loadChapter(screen) },
-                        onPosition = { model.savePosition(screen.comic.summary, screen.chapter, it) },
-                        onChapter = { model.showReader(screen.comic, it) },
-                        onPrefetchNext = { chapter, width -> model.prefetchNextChapter(screen, chapter, width) },
-                        onDownloadNext = { chapter, task ->
-                            if (task == null) submitDownloads(listOf(ChapterDownloadRequest(screen.comic, setOf(chapter.id))))
-                            else if (task.failureType == DownloadFailureType.Location && task.location.tree != null) {
-                                reauthorizeDownload(task.location.tree)
-                            } else {
-                                model.continueDownload(task)
-                                askDownloadNotifications()
+                        MainTab.Profile -> {
+                            val account by accountModel.state.collectAsStateWithLifecycle()
+                            val blockedTags by model.blockedTags.collectAsStateWithLifecycle()
+                            val accountId = account.account?.id
+                            val lifecycle = LocalLifecycleOwner.current.lifecycle
+                            LaunchedEffect(lifecycle, accountId) {
+                                if (accountId == null) return@LaunchedEffect
+                                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                                    accountModel.refreshDailyWhileVisible(accountId)
+                                }
                             }
-                        },
-                        downloadState = downloads,
-                        immersive = immersive,
-                        onToggleImmersive = { immersive = !immersive },
-                        screenMoves = model.readerScroll,
+                            ProfileScreen(
+                                state = account,
+                                latest = recent.firstOrNull(),
+                                uiStyle = appearance.uiStyle,
+                                themeMode = appearance.themeMode,
+                                blockedTagsCount = blockedTags.size,
+                                privacyLockEnabled = appearance.privacyLockEnabled,
+                                privacyScreenSecure = appearance.privacyScreenSecure,
+                                onToggleLiquidUi = model::setLiquidUiEnabled,
+                                onSelectUiStyle = model::selectUiStyle,
+                                onSelectThemeMode = model::selectThemeMode,
+                                onSignIn = accountModel::signIn,
+                                onSignOut = accountModel::signOut,
+                                onClearExpiredSession = accountModel::clearExpiredSession,
+                                onCheckIn = accountModel::checkIn,
+                                onRefreshDaily = accountModel::refreshDaily,
+                                onFavorites = model::showFavorites,
+                                onFollowUpdates = model::showFollowUpdates,
+                                onHistory = model::showHistory,
+                                onBlockedTags = { showBlockedTags = true },
+                                onReadingBackup = { showReadingBackup = true },
+                                onDownloads = model::showDownloads,
+                                onCache = { showCache = true },
+                                onPrivacy = { showPrivacy = true },
+                                onNetworkRoutes = {
+                                    showNetworkRoutes = true
+                                    model.inspectDomains(reprobe = false)
+                                },
+                                onAbout = model::showAbout,
+                                onContinue = openProgress,
+                                modifier = modifier,
+                            )
+                        }
+                    }
+                    is Screen.Browse.Search -> {
+                        val search by model.search.collectAsStateWithLifecycle()
+                        val tagCatalog by model.tagCatalog.collectAsStateWithLifecycle()
+                        val tagPresets by model.tagPresets.collectAsStateWithLifecycle()
+                        val blockedTags by model.blockedTags.collectAsStateWithLifecycle()
+                        val searches by model.recentSearches.collectAsStateWithLifecycle()
+                        SearchScreen(
+                            state = search,
+                            layout = appearance.catalog,
+                            tagCatalog = tagCatalog,
+                            tagPresets = tagPresets,
+                            blockedTags = blockedTags,
+                            recent = recent.firstOrNull(),
+                            searches = searches,
+                            onModeChange = model::selectSearchMode,
+                            onChange = model::editSearch,
+                            onSearch = model::submitSearch,
+                            onSortOrder = model::setSearchSortOrder,
+                            onTimeRange = model::setSearchTimeRange,
+                            onToggleTag = model::toggleSearchTag,
+                            onToggleExcludedTag = model::toggleExcludedTag,
+                            onAddTagsFromDraft = model::addSearchTagsFromDraft,
+                            onRemoveTag = model::removeSearchTag,
+                            onRemoveExcludedTag = model::removeExcludedTag,
+                            onClearSelectedTags = model::clearSelectedTags,
+                            onTagMatchMode = model::setTagMatchMode,
+                            onSavePreset = { model.saveCurrentTagPreset() },
+                            onApplyPreset = model::applyTagPreset,
+                            onDeletePreset = model::deleteTagPreset,
+                            onManageBlockedTags = { showBlockedTags = true },
+                            onReloadTagCatalog = { model.loadTagCatalog(force = true) },
+                            onRecentSearch = model::startSearch,
+                            onClearSearches = model::clearSearchHistory,
+                            onComic = { model.showDetail(it) },
+                            onContinue = openProgress,
+                            onRetry = model::retrySearch,
+                            onNext = model::nextPage,
+                            modifier = modifier,
+                        )
+                    }
+                    Screen.Browse.History -> ContinueScreen(recent, openProgress, modifier)
+                    Screen.Browse.FollowUpdates -> {
+                        val followed by model.followedComics.collectAsStateWithLifecycle(emptyList())
+                        val checking by model.checkingFollows.collectAsStateWithLifecycle()
+                        val adding by model.addingFollowDownloads.collectAsStateWithLifecycle()
+                        val downloads by model.downloads.collectAsStateWithLifecycle()
+                        val saved = remember(downloads.saved) { downloads.saved.mapTo(mutableSetOf(), OfflineChapter::key) }
+                        val queued = remember(downloads.tasks) { downloads.tasks.mapTo(mutableSetOf(), DownloadTask::key) }
+                        FollowUpdatesScreen(
+                            followed = followed,
+                            checking = checking,
+                            saved = saved,
+                            queued = queued,
+                            adding = adding,
+                            onRead = { comic, chapter -> model.showDetail(comic, openChapterId = chapter) },
+                            onDownload = { comic, chapter ->
+                                model.downloadFollowedChapter(comic, chapter)
+                                askDownloadNotifications()
+                            },
+                            modifier = modifier,
+                        )
+                    }
+                    Screen.Browse.About -> AboutScreen(
+                        status = updateState.status,
+                        download = updateDownload,
+                        onCheck = { updates.check(manual = true) },
+                        onDownload = updateDownloads::enqueue,
+                        onInstall = { updateDownloads.requestInstall(it, true) },
+                        onDiscard = updateDownloads::discard,
                         modifier = modifier,
                     )
+                    Screen.Browse.Downloads -> {
+                        val downloads by model.downloads.collectAsStateWithLifecycle()
+                        val order by model.offlineOrder.collectAsStateWithLifecycle(OfflineLibraryOrder.Title)
+                        val filter by model.offlineFilter.collectAsStateWithLifecycle()
+                        val comicIds = remember(downloads.saved) { downloads.saved.map { it.key.comicId }.toSet() }
+                        DownloadsScreen(
+                            state = downloads,
+                            reading = bookReadings(model, comicIds),
+                            recent = recent,
+                            order = order,
+                            onOrder = model::setOfflineOrder,
+                            filter = filter,
+                            onFilter = model::setOfflineFilter,
+                            onFolder = model::showDownloadFolder,
+                            onResume = model::resumeDownload,
+                            onContinueDownload = model::continueDownload,
+                            onContinueAll = model::continueAllDownloads,
+                            onPause = model::pauseDownload,
+                            onPauseAll = model::pauseAllDownloads,
+                            onPrioritize = model::prioritizeDownload,
+                            onPauseComic = model::pauseDownloadComic,
+                            onContinueComic = model::continueDownloadComic,
+                            onPrioritizeComic = model::prioritizeDownloadComic,
+                            onRetryNetwork = model::retryNetworkDownloads,
+                            onReauthorize = reauthorizeDownload,
+                            onRecheckSpace = model::recheckDownloadSpace,
+                            onClearReaderCache = { showCache = true },
+                            onRescan = model::rescanDownloads,
+                            onWifiOnly = model::setDownloadWifiOnly,
+                            onAllowMobile = model::allowMobileDownloads,
+                            onDiscard = model::discardDownload,
+                            onCancel = model::cancelDownloads,
+                            onChooseLocation = {
+                                val start = downloads.location.tree ?: DocumentsContract.buildDocumentUri(
+                                    EXTERNAL_STORAGE_DOCUMENTS, "primary:Download",
+                                )
+                                downloadLocationPicker.launch(start)
+                            },
+                            onUsePrivateLocation = { model.selectDownloadLocation(null) },
+                            onTransferDownloads = model::transferExistingDownloads,
+                            modifier = modifier,
+                        )
+                    }
+                    is Screen.Browse.DownloadFolder -> {
+                        val downloads by model.downloads.collectAsStateWithLifecycle()
+                        val folder = remember(downloads.saved, screen.comic.id) {
+                            val entries = downloads.saved.filter { it.key.comicId == screen.comic.id }
+                            entries.firstOrNull()?.let { OfflineComic(it.comic, entries) }
+                        }
+                        val reading = bookReadings(model, setOf(screen.comic.id))[screen.comic.id] ?: ComicReading(screen.comic.id)
+                        DownloadFolderScreen(
+                            folder = folder,
+                            state = downloads,
+                            reading = reading,
+                            onOpen = model::openDownload,
+                            onResume = model::resumeDownload,
+                            onRemove = model::removeDownload,
+                            onClean = model::cleanDownloads,
+                            onInspect = { model.inspectDownload(screen.comic.id) },
+                            onRepair = {
+                                model.enqueueRepairs(it)
+                                askDownloadNotifications()
+                            },
+                            modifier = modifier,
+                        )
+                    }
+                    Screen.Browse.Favorites -> {
+                        val account by accountModel.state.collectAsStateWithLifecycle()
+                        val tracking by accountModel.favoriteCatalogs.collectAsStateWithLifecycle()
+                        val downloads by model.downloads.collectAsStateWithLifecycle()
+                        val followed by model.followedComics.collectAsStateWithLifecycle(emptyList())
+                        val accountId = account.account?.id
+                        var needsFavoriteRefresh by remember(accountId) { mutableStateOf(true) }
+                        LaunchedEffect(accountId, account.busy, favorites.attempted, favoriteUpdatesOnly, needsFavoriteRefresh) {
+                            val firstLoad = !favorites.attempted
+                            if (accountId != null && !account.busy && (firstLoad || favoriteUpdatesOnly && needsFavoriteRefresh)) {
+                                if (accountModel.refreshFavorites(refreshFolders = firstLoad)) needsFavoriteRefresh = false
+                            }
+                        }
+                        val favoriteScope = accountId?.let { FavoriteUpdateScope(it, favorites.folderId, favorites.updateRevision) }
+                        val comicIds = remember(favorites.comics) { favorites.comics.map(ComicSummary::id).toSet() }
+                        val books = bookReadings(model, comicIds)
+                        val bookmarks = remember(books) { books.mapNotNull { (id, book) -> book.bookmark()?.let { id to it } }.toMap() }
+                        val checked = tracking.takeIf { it.updateScope == favoriteScope && !needsFavoriteRefresh }
+                        val canCheck = favoriteScope != null && !account.busy && !needsFavoriteRefresh && favorites.readyForUpdateCheck
+                        val checkedCount = comicIds.count { checked?.isChecked(it) == true }
+                        val updating = favoriteUpdatesOnly && (needsFavoriteRefresh || checkedCount < comicIds.size || checked?.checking == true)
+                        val updates = remember(checked, books, comicIds) {
+                            comicIds.mapNotNull { id -> checked?.catalogs?.get(id)?.updatesSince(books[id])?.let { id to it } }.toMap()
+                        }
+                        val queuedKeys = downloads.tasks.map(DownloadTask::key)
+                        val occupied = remember(downloads.saved, queuedKeys) {
+                            downloads.saved.mapTo(mutableSetOf(), OfflineChapter::key).apply { addAll(queuedKeys) }
+                        }
+                        val downloadable = remember(updates, favoriteUpdatesOnly, occupied, downloads.loading) {
+                            if (!favoriteUpdatesOnly || downloads.loading) emptyMap()
+                            else updates.mapNotNull { (id, update) ->
+                                val pending = update.chapters.filterNot { OfflineKey(id, it.id) in occupied }
+                                if (update.cached || update.comic.needsPurchase || pending.isEmpty()) null else id to update.copy(chapters = pending)
+                            }.toMap()
+                        }
+                        DisposableEffect(accountModel) { onDispose { accountModel.pauseFavoriteUpdates() } }
+                        LaunchedEffect(favoriteScope, favoriteUpdatesOnly, comicIds, canCheck) {
+                            if (favoriteUpdatesOnly && favoriteScope != null && canCheck) accountModel.checkFavoriteUpdates(favoriteScope)
+                            else accountModel.pauseFavoriteUpdates()
+                        }
+                        LaunchedEffect(favoriteUpdatesOnly, canCheck, checkedCount, updating, favorites.nextPage) {
+                            if (favoriteUpdatesOnly && canCheck && !updating && favorites.nextPage != null) accountModel.moreFavorites()
+                        }
+                        FavoritesScreen(
+                            state = favorites,
+                            account = account,
+                            layout = appearance.catalog,
+                            onLogin = model::goBack,
+                            onRefresh = { accountModel.refreshFavorites() },
+                            onRetryUpdates = {
+                                if (canCheck) accountModel.checkFavoriteUpdates(favoriteScope, retryFailures = true)
+                            },
+                            onFolder = accountModel::selectFavoriteFolder,
+                            onOrder = accountModel::selectFavoriteOrder,
+                            onCreate = accountModel::createFavoriteFolder,
+                            onRename = accountModel::renameFavoriteFolder,
+                            onDelete = accountModel::deleteFavoriteFolder,
+                            bookmarks = bookmarks,
+                            tracking = FavoriteUpdateResults(
+                                updates = updates,
+                                downloadable = downloadable,
+                                onlyUpdates = favoriteUpdatesOnly,
+                                checking = updating || favoriteUpdatesOnly && favorites.nextPage != null && favorites.error == null,
+                                checked = checkedCount,
+                                failures = comicIds.count { it in checked?.failed.orEmpty() },
+                            ),
+                            onToggleUpdates = {
+                                if (favoriteUpdatesOnly) {
+                                    favoriteUpdatesOnly = false
+                                    accountModel.pauseFavoriteUpdates()
+                                } else if (accountModel.refreshFavorites(refreshFolders = false)) {
+                                    needsFavoriteRefresh = false
+                                    favoriteUpdatesOnly = true
+                                }
+                            },
+                            onOpenUpdate = { id, chapter -> model.showDetail(id, openChapterId = chapter) },
+                            onDownloadUpdates = { updatesToDownload ->
+                                submitDownloads(updatesToDownload.map { update ->
+                                    ChapterDownloadRequest(update.comic, update.chapters.mapTo(mutableSetOf(), Chapter::id))
+                                })
+                            },
+                            followed = followed,
+                            followNotificationsEnabled = followNotificationsReady,
+                            onFollow = { comics, enabled ->
+                                model.setFollowedComics(comics, enabled)
+                                if (enabled) askDownloadNotifications()
+                            },
+                            onFollowNotificationSettings = {
+                                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                            },
+                            onNext = accountModel::moreFavorites,
+                            onOpen = { model.showDetail(it) },
+                            onResume = { model.showDetail(it, continueWhenReady = true) },
+                            onManage = accountModel::editFavorite,
+                            onMultiselect = accountModel::startFavoriteSelection,
+                            onSelect = accountModel::toggleFavoriteSelection,
+                            onClearSelection = accountModel::clearFavoriteSelection,
+                            onBatch = accountModel::submitFavoriteBatch,
+                            modifier = modifier,
+                        )
+                    }
+                    is Screen.Detail -> {
+                        val detail by model.detail.collectAsStateWithLifecycle()
+                        val account by accountModel.state.collectAsStateWithLifecycle()
+                        val reading by model.comicReading.collectAsStateWithLifecycle()
+                        val saved = model.downloads.collectAsStateWithLifecycle().value.saved
+                        val downloaded = remember(saved, screen.id) {
+                            saved.asSequence().filter { it.key.comicId == screen.id }.map { it.key.chapterId }.toSet()
+                        }
+                        DetailScreen(
+                            state = detail,
+                            reading = reading,
+                            downloaded = downloaded,
+                            signedIn = account.account != null,
+                            favoriteEnabled = account.account != null && !account.busy,
+                            onRetry = { model.showDetail(screen.id, screen.continueWhenReady, screen.openChapterId, screen.resolveSharedChapter) },
+                            onRead = { comic, chapter, position -> model.showReader(comic, chapter, position) },
+                            onMark = model::markChapter,
+                            onDownload = { downloadComic = it },
+                            onFavorite = accountModel::editFavorite,
+                            onTag = model::searchTag,
+                            onAuthor = model::searchAuthor,
+                            modifier = modifier,
+                        )
+                    }
+                    is Screen.Reader -> {
+                        val pages by model.pages.collectAsStateWithLifecycle()
+                        val saveMessage by model.saveMessage.collectAsStateWithLifecycle()
+                        val downloads = if (screen.offlineOnly) model.downloads.collectAsStateWithLifecycle().value else null
+                        val canPrefetch = !screen.offlineOnly && model.canPrefetchChapter.collectAsStateWithLifecycle().value
+                        key(screen.chapter.id) {
+                            ReaderScreen(
+                                destination = screen,
+                                state = pages,
+                                width = readerPreferences.width ?: appearance.defaultReaderWidth,
+                                mode = readerPreferences.mode,
+                                warmFilter = appearance.readerWarmFilter,
+                                dimFilter = appearance.readerDimFilter,
+                                autoScrollSpeed = appearance.autoScrollSpeed,
+                                onCycleAutoScrollSpeed = {
+                                    val values = AutoScrollSpeed.entries
+                                    val next = values[(values.indexOf(appearance.autoScrollSpeed) + 1) % values.size]
+                                    model.setAutoScrollSpeed(next)
+                                },
+                                canPrefetchChapter = canPrefetch,
+                                saveMessage = saveMessage,
+                                onRetry = { model.loadChapter(screen) },
+                                onPosition = { model.savePosition(screen.comic.summary, screen.chapter, it) },
+                                onChapter = { model.showReader(screen.comic, it) },
+                                onPrefetchNext = { chapter, width -> model.prefetchNextChapter(screen, chapter, width) },
+                                onDownloadNext = { chapter, task ->
+                                    if (task == null) submitDownloads(listOf(ChapterDownloadRequest(screen.comic, setOf(chapter.id))))
+                                    else if (task.failureType == DownloadFailureType.Location && task.location.tree != null) {
+                                        reauthorizeDownload(task.location.tree)
+                                    } else {
+                                        model.continueDownload(task)
+                                        askDownloadNotifications()
+                                    }
+                                },
+                                downloadState = downloads,
+                                immersive = immersive,
+                                onToggleImmersive = { immersive = !immersive },
+                                screenMoves = model.readerScroll,
+                                modifier = modifier,
+                            )
+                        }
+                    }
                 }
             }
-        }
         }
         if (destination == Screen.Browse.Main && isLiquid) {
             LiquidBottomBar(
@@ -988,6 +994,22 @@ private fun JMApp(
             onDismiss = { updateDownloads.requestInstall(readyUpdate.version, false) },
         )
     }
+}
+
+@Composable
+private fun SaveableScreenContent(screen: Screen, tab: MainTab, content: @Composable () -> Unit) {
+    // https://developer.android.com/reference/kotlin/androidx/compose/runtime/saveable/SaveableStateHolder
+    val holder = rememberSaveableStateHolder()
+    val keys = remember(screen, tab) { screen.stateKeys(tab) }
+    val current = keys.last()
+    val registeredKeys = rememberSaveable { arrayListOf<String>() }
+    SideEffect {
+        val removed = registeredKeys.filterNot(keys::contains)
+        removed.forEach(holder::removeState)
+        registeredKeys.removeAll(removed)
+        if (current !in registeredKeys) registeredKeys.add(current)
+    }
+    holder.SaveableStateProvider(current, content)
 }
 
 // https://developer.android.com/develop/ui/views/notifications/notification-permission
