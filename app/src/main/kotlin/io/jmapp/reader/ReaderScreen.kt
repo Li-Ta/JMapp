@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -266,36 +267,38 @@ private fun ChapterPages(
     }
 
     LaunchedEffect(lifecycle, scroll, pager, pages, widthPixels, next) {
-        var nextAttempted = false
+        val attemptedPages = mutableStateSetOf<Int>()
+        var nextAttempted by mutableStateOf(false)
         // https://developer.android.com/develop/ui/compose/side-effects#snapshotFlow
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow {
-                val visible = if (scroll != null) {
-                    scroll.layoutInfo.visibleItemsInfo.map { it.index }.filter { it in pages.indices }
-                } else listOfNotNull(pager?.settledPage)
-                val last = visible.lastOrNull()?.takeIf {
-                    !weakNetwork && !isMoving() && visible.all { loaded[it] == true }
+                val visible = scroll?.layoutInfo?.visibleItemsInfo
+                val lastVisible = visible?.lastOrNull { it.index in pages.indices }?.index ?: activePage()
+                val readAhead = when {
+                    weakNetwork -> 1
+                    allowNext -> 4
+                    else -> 2
                 }
-                last?.let { it to allowNext }
-            }.collectLatest { target ->
-                if (target == null) return@collectLatest
-                val (lastVisible, allowNextChapter) = target
-                // A scroll or network change cancels speculative work before reading resumes.
-                val end = minOf(lastVisible + 2, pages.lastIndex)
+                val end = minOf(lastVisible + readAhead, pages.lastIndex)
+                // Keeping the same candidate lets its request finish while it is still ahead of the viewport.
+                val index = (lastVisible + 1..end).firstOrNull { it !in attemptedPages && pages[it].preload != null }
+                val chapter = next?.takeIf {
+                    index == null && allowNext && !weakNetwork && !nextAttempted &&
+                        lastVisible >= pages.lastIndex - 1 && !isMoving() && loaded[lastVisible] == true &&
+                        (visible == null || visible.all { item -> item.index !in pages.indices || loaded[item.index] == true })
+                }
+                index to chapter
+            }.collectLatest { (index, chapter) ->
+                if (index == null && chapter == null) return@collectLatest
                 try {
-                    for (index in lastVisible + 1..end) {
-                        pages[index].preload(widthPixels)
-                    }
-                    if (next != null && allowNextChapter && !nextAttempted && lastVisible >= pages.lastIndex - 1) {
-                        prefetchNext(next, widthPixels)
-                        nextAttempted = true
-                    }
+                    if (index != null) pages[index].preload?.invoke(widthPixels)
+                    else if (chapter != null) prefetchNext(chapter, widthPixels)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    if (allowNextChapter && lastVisible >= pages.lastIndex - 1) nextAttempted = true
                     if (error.isPageTimeout()) weakNetwork = true
                 }
+                if (index != null) attemptedPages.add(index) else nextAttempted = true
             }
         }
     }

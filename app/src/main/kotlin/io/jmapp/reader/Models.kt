@@ -23,9 +23,9 @@ internal data class Chapter(val id: String, val title: String)
 
 internal class MangaPage(
     val load: suspend (widthPixels: Int) -> Bitmap,
-    val preload: suspend (widthPixels: Int) -> Bitmap,
+    val preload: (suspend (widthPixels: Int) -> Unit)?,
 ) {
-    constructor(load: suspend (widthPixels: Int) -> Bitmap) : this(load, load)
+    constructor(load: suspend (widthPixels: Int) -> Bitmap) : this(load, null)
 }
 
 internal data class ComicCategory(val id: String, val title: String, val code: String, val searchBySlug: Boolean)

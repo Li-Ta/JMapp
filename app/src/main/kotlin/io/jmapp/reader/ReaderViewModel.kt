@@ -1240,7 +1240,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         currentCoroutineContext().ensureActive()
         if (_screen.value !== destination || !canPrefetchChapter.value || pages.isEmpty()) return
         prefetchedChapter = cached ?: PrefetchedChapter(key, pages, SystemClock.elapsedRealtime() + 120_000L)
-        pages.first().preload(widthPixels)
+        pages.first().preload?.invoke(widthPixels)
     }
 
     fun savePosition(comic: ComicSummary, chapter: Chapter, reading: ChapterReading) {

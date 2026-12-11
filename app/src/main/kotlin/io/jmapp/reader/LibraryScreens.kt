@@ -108,6 +108,13 @@ internal fun SearchScreen(
     var activeTagGroup by rememberSaveable { mutableIntStateOf(0) }
     var pickAsExcluded by rememberSaveable { mutableStateOf(false) }
 
+    if (state.mode != SearchMode.Tag && state.submitted != null) {
+        LoadMoreNearEnd(
+            scroll, state.entries,
+            state.nextPage != null && !state.loading && state.error == null,
+            onNext,
+        )
+    }
     LaunchedEffect(state.submitted == null, scroll) {
         if (state.submitted == null) scroll.scrollToItem(0)
     }

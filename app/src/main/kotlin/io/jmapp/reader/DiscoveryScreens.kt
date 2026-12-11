@@ -30,16 +30,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun HomeScreen(
@@ -63,6 +67,13 @@ internal fun HomeScreen(
     onContinue: (ReadingProgress) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (feed == HomeFeed.Serialization) {
+        LoadMoreNearEnd(
+            scroll, serialization.entries,
+            serialization.nextPage != null && !serialization.loading && serialization.error == null,
+            onLoadMoreSerialization,
+        )
+    }
     ComicGrid(layout, modifier, state = scroll) {
         item(key = "home-search", contentType = "search", span = { GridItemSpan(maxLineSpan) }) {
             GlassSurface(
@@ -271,7 +282,13 @@ internal fun CategoriesScreen(
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
                 )
                 key(selected.selected?.id, selected.sortOrder, selected.timeRange, layout) {
-                    ComicGrid(layout, Modifier.weight(1f)) {
+                    val scroll = rememberLazyGridState()
+                    LoadMoreNearEnd(
+                        scroll, selected.entries,
+                        selected.nextPage != null && !selected.loading && selected.error == null,
+                        onLoadMore,
+                    )
+                    ComicGrid(layout, Modifier.weight(1f), state = scroll) {
                         comicEntries(selected.entries, layout, onComic)
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             when {
@@ -341,6 +358,27 @@ internal fun SortAndTimeBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun LoadMoreNearEnd(
+    state: LazyGridState,
+    comics: List<ComicSummary>,
+    enabled: Boolean,
+    onLoadMore: () -> Unit,
+) {
+    val canLoadMore by rememberUpdatedState(enabled)
+    val loadMore by rememberUpdatedState(onLoadMore)
+    val lastComics = remember(comics) { comics.takeLast(6).map(ComicSummary::id) }
+    LaunchedEffect(state, lastComics) {
+        if (lastComics.isEmpty()) return@LaunchedEffect
+        // Wait for this batch's cards to be visible, even if the grid is still measuring the previous batch.
+        // https://developer.android.com/reference/kotlin/androidx/compose/foundation/lazy/grid/LazyGridState#layoutInfo()
+        snapshotFlow {
+            canLoadMore && state.layoutInfo.visibleItemsInfo.any { (it.key as? String) in lastComics }
+        }.first { it }
+        loadMore()
     }
 }
 
