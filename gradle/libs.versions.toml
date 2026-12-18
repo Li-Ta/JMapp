@@ -1,0 +1,34 @@
+
+[versions]
+agp = "9.5.3"
+kotlin = "2.5.0"
+compose-bom = "2025.11.01"
+activity = "1.11.0"
+splashscreen = "1.2.0"
+core-ktx = "1.19.0"
+lifecycle = "2.10.0"
+datastore = "1.2.0"
+coil = "3.7.0"
+jmcomic = "v1.1.13"
+junit = "4.13.2"
+json-jvm = "20260814"
+
+[libraries]
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
+core-splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "splashscreen" }
+core-ktx = { module = "androidx.core:core-ktx", version.ref = "core-ktx" }
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
+compose-foundation = { module = "androidx.compose.foundation:foundation" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
+coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
+coil-network = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
+jmcomic-android = { module = "io.github.jukomu:jmcomic-android-support", version.ref = "jmcomic" }
+junit = { module = "junit:junit", version.ref = "junit" }
+json-jvm = { module = "org.json:json", version.ref = "json-jvm" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

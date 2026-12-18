@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+
+    <style name="Theme.Manyu" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/manyu_window_background</item>
+    </style>
+
+    <!-- https://developer.android.com/reference/androidx/core/splashscreen/SplashScreen -->
+    <style name="Theme.Manyu.Starting" parent="Theme.SplashScreen.IconBackground">
+        <item name="windowSplashScreenBackground">@color/manyu_window_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/manyu_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">#A8DCC3</item>
+        <item name="android:windowSplashScreenBehavior" tools:targetApi="33">icon_preferred</item>
+        <item name="postSplashScreenTheme">@style/Theme.Manyu</item>
+    </style>
+</resources>
