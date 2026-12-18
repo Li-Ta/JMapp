@@ -44,6 +44,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -451,9 +453,7 @@ private fun ManyuApp(
                             }
                         },
                     )
-                    is Screen.Browse.Search -> AppBar("搜索", onBack = model::goBack, action = {
-                        LayoutPicker(appearance.catalog, model::selectCatalogLayout)
-                    })
+                    is Screen.Browse.Search -> SearchAppBar(model, shelf, appearance.catalog, enqueueDownloads)
                     Screen.Browse.History -> AppBar("阅读历史", onBack = model::goBack)
                     is Screen.Browse.Tools -> AppBar(screen.page.title, onBack = model::goBack)
                     Screen.Browse.Favorites -> AppBar("收藏", onBack = goBack, action = {
@@ -1214,6 +1214,60 @@ internal val MainTab.icon: Symbol
         MainTab.Discover -> Symbol.More
         MainTab.History -> Symbol.History
     }
+
+@Composable
+private fun SearchAppBar(
+    model: ReaderViewModel,
+    shelf: CatalogShelf,
+    layout: CatalogLayout,
+    enqueue: (List<ChapterDownloadRequest>) -> Unit,
+) {
+    val state by model.search.collectAsStateWithLifecycle()
+    val visible = remember(state.entries, shelf) { state.entries.filter(shelf::accepts) }
+    val selection = state.selection
+    if (selection == null) {
+        AppBar("搜索", onBack = model::goBack) {
+            if (visible.isNotEmpty()) {
+                TextButton(onClick = model::selectSearchDownloads) { Text("批量下载") }
+            }
+            LayoutPicker(layout, model::selectCatalogLayout)
+        }
+        return
+    }
+
+    val chosen = remember(selection, visible) { selection.selectedFrom(visible) }
+    val author = state.mode == SearchMode.Author
+    val more = author && (state.startPage > 1 || state.nextPage != null)
+    val allSelected = !more && chosen.isNotEmpty() && chosen.size == visible.size
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    AppBar("已选 ${chosen.size} 部", onBack = model::clearSearchSelection) {
+        TextButton(onClick = if (allSelected) model::selectSearchDownloads else model::selectAllSearchDownloads) {
+            Text(if (allSelected) "取消全选" else if (author) "全选" else "全选已加载")
+        }
+        Button(onClick = { confirming = true }, enabled = chosen.isNotEmpty() && !selection.loadingAll) {
+            Text("下载")
+        }
+    }
+    if (selection.loadingAll) {
+        AlertDialog(
+            onDismissRequest = model::stopSelectingAll,
+            title = { Text("正在全选作者作品") },
+            text = { Text("已选 ${chosen.size} 部，正在读取第 ${state.nextPage} 页。停止后会保留已勾选的作品。") },
+            confirmButton = { TextButton(onClick = model::stopSelectingAll) { Text("停止") } },
+        )
+    } else if (confirming) {
+        SearchDownloadDialog(
+            model = model,
+            items = chosen,
+            onDismiss = { confirming = false },
+            onDownload = {
+                confirming = false
+                model.clearSearchSelection()
+                enqueue(it)
+            },
+        )
+    }
+}
 
 @Composable
 private fun AppBar(

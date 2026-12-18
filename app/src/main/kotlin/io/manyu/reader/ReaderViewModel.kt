@@ -113,6 +113,7 @@ internal data class SearchState(
     val detailProgress: String? = null,
     val jumpRevision: Int = 0,
     val startPage: Int = 1,
+    val selection: SearchSelection? = null,
     val loading: Boolean = false,
     val error: String? = null,
 )
@@ -378,16 +379,13 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         return items.sortedByDescending { dates[it.id] ?: 0L }
     }
 
+    suspend fun prepareBatch(items: List<ComicSummary>, onProgress: (Int) -> Unit = {}) =
+        resolveBatchDownloads(items, source::detail, onProgress)
+
     fun downloadBatch(items: List<ComicSummary>, submit: (List<ChapterDownloadRequest>) -> Unit) {
         viewModelScope.launch {
             notifyUser("正在核对 ${items.size} 部作品的章节")
-            val requests = items.mapNotNull { item ->
-                try {
-                    val detail = source.detail(item.id)
-                    if (detail.needsPurchase || detail.chapters.isEmpty()) null
-                    else ChapterDownloadRequest(detail, detail.chapters.map { it.id }.toSet())
-                } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            }
+            val requests = prepareBatch(items)
             if (requests.isNotEmpty()) submit(requests)
             if (requests.size != items.size) notifyUser("跳过 ${items.size - requests.size} 部不可用作品")
         }
@@ -1146,12 +1144,43 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
 
     fun activeTerm(): SearchTerm? = _search.value.submittedTerm()
 
+    fun selectSearchDownloads() {
+        _search.update { it.copy(selection = SearchSelection()) }
+    }
+
+    fun toggleSearchDownload(id: String) {
+        _search.update { it.copy(selection = it.selection?.toggle(id)) }
+    }
+
+    fun selectAllSearchDownloads() {
+        val current = _search.value
+        if (current.selection == null) return
+        // A page jump replaces the earlier results. Start at page one for a complete author list.
+        if (current.mode == SearchMode.Author && current.startPage > 1) jumpSearch(1)
+        _search.update { it.selectAllDownloads() }
+    }
+
+    fun stopSelectingAll() {
+        val current = _search.value
+        if (current.selection?.loadingAll != true) return
+        searchJob?.cancel()
+        _search.value = current.copy(
+            selection = current.selection.copy(loadingAll = false),
+            loading = false, scanProgress = null, detailProgress = null,
+        )
+    }
+
+    fun clearSearchSelection() {
+        stopSelectingAll()
+        _search.update { it.copy(selection = null) }
+    }
+
     fun jumpSearch(page: Int) {
         val term = activeTerm() ?: return
         if (page !in 1..100000) return
         _search.update {
             it.copy(entries = emptyList(), nextPage = page, scannedPages = 0, startPage = page,
-                jumpRevision = it.jumpRevision + 1, detailProgress = null, recallPlan = null)
+                jumpRevision = it.jumpRevision + 1, detailProgress = null, recallPlan = null, selection = null)
         }
         searchPage(term, page, null, emptySet())
     }
@@ -1214,20 +1243,12 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                     }
                     response.copy(entries = filtered)
                 },
-                success = { result ->
-                    _search.update {
-                        it.copy(
-                            entries = (it.entries + result.entries).distinctBy(ComicSummary::id),
-                            nextPage = result.nextPage ?: (page + 1).takeIf { result.hasNext },
-                            recallPlan = result.recallPlan ?: it.recallPlan,
-                            scannedPages = it.scannedPages + result.scannedPages,
-                            detailProgress = null,
-                            scanProgress = null,
-                            loading = false,
-                        )
-                    }
+                success = { result -> _search.update { it.withResults(page, result) } },
+                failure = { message ->
+                    if (_search.value.selection?.loadingAll == true) notifyUser("全选中断，已保留勾选，可点全选重试")
+                    _search.update { it.copy(loading = false, scanProgress = null, detailProgress = null,
+                        error = message, selection = it.selection?.copy(loadingAll = false)) }
                 },
-                failure = { message -> _search.update { it.copy(loading = false, scanProgress = null, detailProgress = null, error = message) } },
             )
         }
     }
@@ -1494,6 +1515,10 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                 if (destination.parent != null) loadDetail(destination.parent) else _screen.value = destination.origin
             }
             is Screen.Browse.Search -> {
+                if (_search.value.selection != null) {
+                    clearSearchSelection()
+                    return
+                }
                 val previous = destination.returnTo
                 if (previous == null) {
                     _screen.value = Screen.Browse.Main

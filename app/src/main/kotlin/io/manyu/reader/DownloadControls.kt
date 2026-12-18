@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -18,8 +20,10 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -54,6 +58,54 @@ internal fun DownloadQualityDialog(chapterCount: Int, onClose: () -> Unit, onDow
         text = { Column { DownloadQualityOptions(quality) { quality = it } } },
         dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
         confirmButton = { TextButton(onClick = { onDownload(quality) }) { Text("下载 $chapterCount 章") } },
+    )
+}
+
+@Composable
+internal fun SearchDownloadDialog(
+    model: ReaderViewModel,
+    items: List<ComicSummary>,
+    onDismiss: () -> Unit,
+    onDownload: (List<ChapterDownloadRequest>) -> Unit,
+) {
+    var quality by rememberSaveable { mutableStateOf(DownloadQuality.Original) }
+    var checked by remember(items) { mutableIntStateOf(0) }
+    var skipped by remember(items) { mutableIntStateOf(0) }
+    var pending by remember(items) { mutableStateOf<List<ChapterDownloadRequest>?>(null) }
+    LaunchedEffect(items) {
+        val available = model.prepareBatch(items) { checked = it }
+        skipped = items.size - available.size
+        val downloads = model.downloads.value
+        val occupied = downloads.saved.mapTo(mutableSetOf(), OfflineChapter::key)
+        downloads.tasks.mapTo(occupied, DownloadTask::key)
+        pending = available.pendingChapters(occupied)
+    }
+    val requests = pending.orEmpty()
+    val chapters = requests.sumOf { it.chapterIds.size }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (pending == null) "正在核对章节" else "批量下载 · 已选 ${items.size} 部") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    pending == null -> Text("已核对 $checked / ${items.size} 部，取消后会保留勾选。")
+                    chapters > 0 -> {
+                        Text("将下载 ${requests.size} 部作品的全部可读章节，共新增 $chapters 章。已下载或已排队的章节会跳过。")
+                        DownloadQualityOptions(quality) { quality = it }
+                    }
+                    skipped < items.size -> Text("可下载的章节均已下载或已在队列中。")
+                }
+                if (skipped > 0) Note("有 $skipped 部作品暂无可读章节或资料加载失败，已跳过。")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(if (pending != null && chapters == 0) "返回" else "取消") } },
+        confirmButton = {
+            if (chapters > 0) {
+                TextButton(onClick = { onDownload(requests.map { it.copy(quality = quality) }) }) {
+                    Text("下载 $chapters 章")
+                }
+            }
+        },
     )
 }
 

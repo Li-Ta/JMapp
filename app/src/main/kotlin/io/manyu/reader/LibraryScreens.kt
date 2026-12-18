@@ -115,6 +115,11 @@ internal fun SearchScreen(
     var showTagPicker by rememberSaveable(state.submitted, state.mode) { mutableStateOf(state.submitted == null) }
     val shelf = LocalCatalog.current
     val results = remember(state.entries, shelf) { state.entries.filter(shelf::accepts) }
+    val selection = state.selection
+    val loadingAll = selection?.loadingAll == true
+    LaunchedEffect(loadingAll, state.loading, state.nextPage) {
+        if (loadingAll && !state.loading && state.nextPage != null) onNext()
+    }
     SaveGridPosition("results-${state.mode}-${state.submitted?.hashCode()}", scroll, results.isNotEmpty())
     var appliedJump by rememberSaveable { mutableIntStateOf(state.jumpRevision) }
     LaunchedEffect(state.jumpRevision) {
@@ -126,7 +131,7 @@ internal fun SearchScreen(
     var activeTagGroup by rememberSaveable { mutableIntStateOf(0) }
     var pickAsExcluded by rememberSaveable { mutableStateOf(false) }
 
-    if (state.mode != SearchMode.Tag && state.submitted != null) {
+    if (state.mode != SearchMode.Tag && state.submitted != null && !loadingAll) {
         LoadMoreNearEnd(
             scroll, results,
             state.nextPage != null && !state.loading && state.error == null,
@@ -355,7 +360,7 @@ internal fun SearchScreen(
                         } else ""
                         "${state.tagMatchMode.title} · 「$tagsText」$excludedText · 已匹配 ${state.entries.size} 部"
                     }
-                    SearchMode.Author -> "作者「${state.submitted}」的作品 · ${state.entries.size} 部"
+                    SearchMode.Author -> "作者「${state.submitted}」的作品 · ${results.size} 部"
                     SearchMode.Keyword -> "「${state.submitted}」的搜索结果"
                 }
                 Text(
@@ -372,6 +377,17 @@ internal fun SearchScreen(
             comics = results,
             layout = layout,
             onOpen = onComic,
+            favoriteActions = selection?.let {
+                { comic ->
+                    FavoriteCardActions(
+                        bookmark = null,
+                        selected = comic.id in it.ids,
+                        onSelect = { model.toggleSearchDownload(comic.id) },
+                        onResume = null,
+                        longClickLabel = "切换下载选择",
+                    )
+                }
+            },
             highlightedTags = highlightedTagKeys,
         )
         if (state.loading) {
@@ -1207,7 +1223,7 @@ internal fun ComicCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Cover(comic.cover, Modifier.size(55.dp, 76.dp))
+            Cover(comic.cover, Modifier.size(55.dp, 76.dp), canReveal = favorite?.selected == null)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(comic.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1312,14 +1328,14 @@ internal fun ResumeCard(progress: ReadingProgress, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun Cover(url: String?, modifier: Modifier) {
+internal fun Cover(url: String?, modifier: Modifier, canReveal: Boolean = true) {
     val options = LocalOptions.current
     var revealed by remember(url, options.flag("privacy.blur")) { mutableStateOf(false) }
     val hidden = !revealed && options.flag("privacy.blur")
     Box(
         modifier.clip(RoundedCornerShape(options.number("ui.radius", 10).coerceIn(0, 28).dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .then(if (hidden) Modifier.clickable(onClickLabel = "显示封面") { revealed = true } else Modifier),
+            .then(if (hidden && canReveal) Modifier.clickable(onClickLabel = "显示封面") { revealed = true } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Glyph(Symbol.Book, Modifier.size(23.dp), MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1328,7 +1344,7 @@ internal fun Cover(url: String?, modifier: Modifier) {
                 AsyncImage(model = url, contentDescription = null, modifier = Modifier.fillMaxSize().blur(38.dp),
                     contentScale = ContentScale.Crop)
             }
-            Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shape = MaterialTheme.shapes.small) {
+            if (canReveal) Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shape = MaterialTheme.shapes.small) {
                 Text("显示", Modifier.padding(5.dp), style = MaterialTheme.typography.labelSmall)
             }
         } else if (url != null) {

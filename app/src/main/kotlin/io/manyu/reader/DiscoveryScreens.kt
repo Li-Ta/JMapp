@@ -472,7 +472,8 @@ private fun GridComic(
     ) {
         Column(Modifier.comicCardAction(favorite, onClick)) {
             Box {
-                Cover(comic.cover, Modifier.fillMaxWidth().aspectRatio(if (layout == CatalogLayout.Compact) 1f else 0.82f))
+                Cover(comic.cover, Modifier.fillMaxWidth().aspectRatio(if (layout == CatalogLayout.Compact) 1f else 0.82f),
+                    canReveal = favorite?.selected == null)
                 CoverBadges(comic, Modifier.align(Alignment.BottomStart))
                 if (onManage != null) {
                     FavoriteManageButton(onManage, manageEnabled, Modifier.align(Alignment.TopEnd).padding(2.dp))
